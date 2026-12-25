@@ -85,16 +85,19 @@ GoRouter createAppRouter({String initialLocation = '/'}) {
           String? animeId;
           String? animeTitle;
           String? poster;
+          var startFullscreen = false;
           if (extra is Map) {
             animeId = extra['animeId']?.toString();
             animeTitle = extra['animeTitle']?.toString();
             poster = extra['poster']?.toString();
+            startFullscreen = extra['startFullscreen'] == true;
           }
           return PlayerScreen(
             episodeId: episodeId,
             animeId: animeId,
             animeTitle: animeTitle,
             poster: poster,
+            startFullscreen: startFullscreen,
           );
         },
       ),

@@ -15,6 +15,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/state_views.dart';
 import '../../data/models/anime_models.dart';
 import '../../data/providers/app_providers.dart';
+import 'native_video_player.dart';
 
 /// Fetches episode streaming details, mirrors, downloads, and episode navigation.
 final episodeDetailProvider =
@@ -104,12 +105,14 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.animeId,
     this.animeTitle,
     this.poster,
+    this.startFullscreen = false,
   });
 
   final String episodeId;
   final String? animeId;
   final String? animeTitle;
   final String? poster;
+  final bool startFullscreen;
 
   @override
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
@@ -124,13 +127,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   String? _activeStreamUrl;
   String? _selectedServerId; // null represents "Default"
+  String _activeServerLabel = 'Default';
   String? _loadingServerId;
   String? _webViewError;
   String? _historyRecordedForEpisodeId;
 
   bool _isFullscreen = false;
+  bool _isScreenLocked = false;
   bool _isWebViewLoading = true;
   bool _highlightServers = false;
+  Duration _lastPlaybackPosition = Duration.zero;
 
   Timer? _highlightTimer;
 
@@ -161,6 +167,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.startFullscreen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_isFullscreen) {
+          unawaited(_enterFullscreen());
+        }
+      });
+    }
   }
 
   @override
@@ -169,9 +182,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (oldWidget.episodeId != widget.episodeId) {
       _activeStreamUrl = null;
       _selectedServerId = null;
+      _activeServerLabel = 'Default';
       _loadingServerId = null;
       _webViewError = null;
       _isWebViewLoading = true;
+      _isScreenLocked = false;
+      _lastPlaybackPosition = Duration.zero;
       _historyRecordedForEpisodeId = null;
     }
   }
@@ -318,11 +334,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     return detail.title.trim();
   }
 
-  Map<String, String?> _routeExtraFor(EpisodeDetail detail) {
-    return <String, String?>{
+  Map<String, Object?> _routeExtraFor(
+    EpisodeDetail detail, {
+    bool? startFullscreen,
+  }) {
+    return <String, Object?>{
       'animeId': _resolvedAnimeId(detail),
       'animeTitle': _resolvedAnimeTitle(detail),
       'poster': widget.poster,
+      'startFullscreen': startFullscreen ?? _isFullscreen,
     };
   }
 
@@ -333,21 +353,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     setState(() {
       _activeStreamUrl = trimmed;
       _webViewError = null;
-      _isWebViewLoading = true;
+      _isWebViewLoading = !isDirectVideoUrl(trimmed);
     });
 
     final controller = _webViewController;
-    if (controller == null) return;
-
-    if (isDirectVideoUrl(trimmed)) {
-      await controller.loadData(
-        data: buildDirectVideoHtml(trimmed),
-        baseUrl: WebUri(trimmed),
-        mimeType: 'text/html',
-        encoding: 'utf-8',
-      );
-      return;
-    }
+    if (controller == null || isDirectVideoUrl(trimmed)) return;
 
     await controller.loadUrl(
       urlRequest: URLRequest(
@@ -366,11 +376,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     setState(() {
       _selectedServerId = null;
+      _activeServerLabel = 'Default';
     });
     await _loadStreamUrl(detail.defaultStreamingUrl);
   }
 
-  Future<void> _selectMirrorServer(ServerMirror mirror) async {
+  Future<void> _selectMirrorServer(
+    ServerMirror mirror, {
+    String? qualityLabel,
+  }) async {
     if (_loadingServerId != null) return;
 
     setState(() {
@@ -381,8 +395,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       final resolvedUrl =
           await ref.read(animeRepositoryProvider).getServerUrl(mirror.serverId);
       if (!mounted) return;
+      final label = (qualityLabel != null && qualityLabel.trim().isNotEmpty)
+          ? '${qualityLabel.trim()} • ${mirror.title}'
+          : mirror.title;
       setState(() {
         _selectedServerId = mirror.serverId;
+        _activeServerLabel = label;
         _loadingServerId = null;
       });
       await _loadStreamUrl(resolvedUrl);
@@ -467,11 +485,36 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
   }
 
+  void _showServerPickerSheet(EpisodeDetail detail) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      builder: (sheetContext) {
+        return _ServerPickerBottomSheet(
+          qualities: detail.serverQualities,
+          selectedServerId: _selectedServerId,
+          onSelectDefault: () {
+            Navigator.of(sheetContext).pop();
+            unawaited(_selectDefaultServer(detail));
+          },
+          onSelectMirror: (qualityTitle, mirror) {
+            Navigator.of(sheetContext).pop();
+            unawaited(
+              _selectMirrorServer(mirror, qualityLabel: qualityTitle),
+            );
+          },
+        );
+      },
+    );
+  }
+
   void _navigateToEpisode(EpisodeDetail detail, String targetEpisodeId) {
     if (targetEpisodeId == widget.episodeId) return;
+    _lastPlaybackPosition = Duration.zero;
     context.pushReplacement(
       '/watch/$targetEpisodeId',
-      extra: _routeExtraFor(detail),
+      extra: _routeExtraFor(detail, startFullscreen: _isFullscreen),
     );
   }
 
@@ -499,10 +542,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final episodeAsync = ref.watch(episodeDetailProvider(widget.episodeId));
 
     return PopScope(
-      canPop: !_isFullscreen,
+      canPop: !_isFullscreen && !_isScreenLocked,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _isFullscreen) {
-          unawaited(_exitFullscreen(notifyWebView: true));
+        if (didPop) return;
+        if (_isScreenLocked) return;
+        if (_isFullscreen) {
+          final currentUrl = _activeStreamUrl ?? '';
+          unawaited(
+            _exitFullscreen(notifyWebView: !isDirectVideoUrl(currentUrl)),
+          );
         }
       },
       child: episodeAsync.when(
@@ -587,8 +635,52 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return _PlayerErrorOverlay(
         message: 'Stream default tidak tersedia. Silakan pilih server lain.',
         onReload: null,
-        onChooseServer: _scrollToServers,
+        onChooseServer: () => _isFullscreen
+            ? _showServerPickerSheet(detail)
+            : _scrollToServers(),
         onOpenBrowser: null,
+      );
+    }
+
+    if (isDirectVideoUrl(streamUrl)) {
+      return NativeVideoPlayer(
+        streamUrl: streamUrl,
+        animeTitle: _resolvedAnimeTitle(detail),
+        episodeLabel: detail.normalizedLabel,
+        activeServerLabel: _activeServerLabel,
+        isFullscreen: _isFullscreen,
+        hasPrevEpisode: detail.hasPrevEpisode && detail.prevEpisode != null,
+        hasNextEpisode: detail.hasNextEpisode && detail.nextEpisode != null,
+        initialPosition: _lastPlaybackPosition,
+        onPositionChanged: (pos) => _lastPlaybackPosition = pos,
+        onToggleFullscreen: () {
+          if (_isFullscreen) {
+            unawaited(_exitFullscreen());
+          } else {
+            unawaited(_enterFullscreen());
+          }
+        },
+        onBack: () {
+          if (_isFullscreen) {
+            unawaited(_exitFullscreen());
+          } else {
+            context.pop();
+          }
+        },
+        onPrevEpisode: detail.hasPrevEpisode && detail.prevEpisode != null
+            ? () => _navigateToEpisode(detail, detail.prevEpisode!.episodeId)
+            : null,
+        onNextEpisode: detail.hasNextEpisode && detail.nextEpisode != null
+            ? () => _navigateToEpisode(detail, detail.nextEpisode!.episodeId)
+            : null,
+        onOpenServerPicker: () => _showServerPickerSheet(detail),
+        onOpenBrowser: () => _openExternalUrl(streamUrl),
+        onLockChanged: (locked) {
+          if (!mounted) return;
+          setState(() {
+            _isScreenLocked = locked;
+          });
+        },
       );
     }
 
@@ -920,7 +1012,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         label: mirror.title,
                         selected: isSelected,
                         loading: isLoading,
-                        onTap: () => _selectMirrorServer(mirror),
+                        onTap: () => _selectMirrorServer(
+                          mirror,
+                          qualityLabel: group.title,
+                        ),
                       );
                     }).toList(growable: false),
                   ),
@@ -1197,6 +1292,129 @@ class _PlayerErrorOverlay extends StatelessWidget {
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ServerPickerBottomSheet extends StatelessWidget {
+  const _ServerPickerBottomSheet({
+    required this.qualities,
+    required this.selectedServerId,
+    required this.onSelectDefault,
+    required this.onSelectMirror,
+  });
+
+  final List<ServerQualityGroup> qualities;
+  final String? selectedServerId;
+  final VoidCallback onSelectDefault;
+  final void Function(String qualityTitle, ServerMirror mirror) onSelectMirror;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.78,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: const BoxDecoration(
+                    color: AppColors.borderStrong,
+                    borderRadius: AppRadii.borderSm,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  const Icon(
+                    Icons.tune_rounded,
+                    color: AppColors.accentText,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Resolusi & Server',
+                      style: textTheme.titleMedium,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Tutup',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                  ),
+                ],
+              ),
+              Text(
+                'Posisi pemutaran akan dilanjutkan setelah berpindah server.',
+                style: textTheme.bodySmall,
+              ),
+              const SizedBox(height: 14),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          _ServerChip(
+                            label: 'Default',
+                            selected: selectedServerId == null,
+                            loading: false,
+                            onTap: onSelectDefault,
+                          ),
+                        ],
+                      ),
+                      for (final group in qualities) ...[
+                        const SizedBox(height: 14),
+                        Text(
+                          group.title,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: AppColors.textMuted,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: group.serverList.map((mirror) {
+                            return _ServerChip(
+                              label: mirror.title,
+                              selected: selectedServerId == mirror.serverId,
+                              loading: false,
+                              onTap: () => onSelectMirror(group.title, mirror),
+                            );
+                          }).toList(growable: false),
+                        ),
+                      ],
+                      if (qualities.isEmpty) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          'Hanya server default yang tersedia untuk episode ini.',
+                          style: textTheme.bodySmall,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
