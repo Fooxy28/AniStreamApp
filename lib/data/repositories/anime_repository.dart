@@ -26,6 +26,9 @@ class AnimeRepository {
   final MemoryTtlCache cache;
   final Duration cacheTtl;
 
+  /// In-memory index of genres observed across series payloads (`genreId` -> display title).
+  final Map<String, String> _discoveredGenres = <String, String>{};
+
   /// Fetches all four Home sections in parallel:
   /// ongoing, trending, movie, and recommendation.
   Future<HomeData> getHome({bool forceRefresh = false}) {
@@ -176,15 +179,15 @@ class AnimeRepository {
     int page = 1,
     bool forceRefresh = false,
   }) async {
+    final safePage = page < 1 ? 1 : page;
     final trimmed = keyword.trim();
     if (trimmed.isEmpty) {
       return PaginatedAnimeResult<SearchAnimeItem>(
         items: const <SearchAnimeItem>[],
-        pagination: PaginationInfo.fromPage(page, 0, pageSize: pageSize),
+        pagination: PaginationInfo.fromPage(safePage, 0, pageSize: pageSize),
       );
     }
 
-    final safePage = page < 1 ? 1 : page;
     final normalizedKey = trimmed.toLowerCase();
     final cacheKey = 'av:search:$normalizedKey:$safePage';
     return cached(
@@ -221,6 +224,8 @@ class AnimeRepository {
         final batches = await Future.wait(<Future<List<Map<String, dynamic>>>>[
           _fetchList('/api/v1/series/recommendation', query: const {'page': 1}),
           _fetchList('/api/v1/series/trending', query: const {'page': 1}),
+          _fetchList('/api/v1/series/ongoing', query: const {'page': 1}),
+          _fetchList('/api/v1/series/movie', query: const {'page': 1}),
           _fetchList(
             '/api/v1/series',
             query: const <String, dynamic>{'sort': 'desc', 'page': 1},
@@ -231,7 +236,7 @@ class AnimeRepository {
           ),
         ]);
 
-        final names = <String>{};
+        final names = <String>{..._discoveredGenres.values};
         for (final batch in batches) {
           for (final item in batch) {
             for (final genre in readStringList(item, 'genre')) {
@@ -284,6 +289,8 @@ class AnimeRepository {
 
   Future<String> _resolveGenreName(String genreIdOrName) async {
     if (genreIdOrName.contains(' ')) return genreIdOrName;
+    final discovered = _discoveredGenres[genreIdOrName];
+    if (discovered != null && discovered.isNotEmpty) return discovered;
     try {
       final genres = await getGenres();
       for (final genre in genres) {
@@ -309,10 +316,16 @@ class AnimeRepository {
         final data = await client.getData(
           '/api/v1/series/${Uri.encodeComponent(cleanId)}',
         );
-        return AnimeDetail.fromJson(
+        final detail = AnimeDetail.fromJson(
           asJsonMap(data),
           fallbackAnimeId: cleanId,
         );
+        for (final genre in detail.genres) {
+          if (genre.genreId.isNotEmpty && genre.title.isNotEmpty) {
+            _discoveredGenres[genre.genreId] = genre.title;
+          }
+        }
+        return detail;
       },
     );
   }
@@ -384,25 +397,38 @@ class AnimeRepository {
     );
   }
 
+  void _recordGenresFromRaw(List<Map<String, dynamic>> raw) {
+    for (final item in raw) {
+      for (final genre in readStringList(item, 'genre')) {
+        final parsed = GenreItem.fromName(genre);
+        if (parsed.genreId.isNotEmpty && parsed.title.isNotEmpty) {
+          _discoveredGenres[parsed.genreId] = parsed.title;
+        }
+      }
+    }
+  }
+
   Future<List<Map<String, dynamic>>> _fetchList(
     String path, {
     Map<String, dynamic>? query,
   }) async {
     final root = await client.getJson(path, queryParameters: query);
     final data = root['data'];
+    List<Map<String, dynamic>> items = const <Map<String, dynamic>>[];
     if (data is List) {
-      return data.map(asJsonMap).toList(growable: false);
-    }
-    if (data is Map) {
+      items = data.map(asJsonMap).toList(growable: false);
+    } else if (data is Map) {
       final map = asJsonMap(data);
       for (final key in const <String>['items', 'animeList', 'results']) {
         final nested = map[key];
         if (nested is List) {
-          return nested.map(asJsonMap).toList(growable: false);
+          items = nested.map(asJsonMap).toList(growable: false);
+          break;
         }
       }
     }
-    return const <Map<String, dynamic>>[];
+    _recordGenresFromRaw(items);
+    return items;
   }
 
   String _normalizeSlug(String raw) {

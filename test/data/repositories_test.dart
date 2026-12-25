@@ -328,7 +328,7 @@ void main() {
         <String>['Action', 'Fantasy', 'Slice of Life'],
       );
       expect(genres.first.genreId, 'action');
-      expect(client.calls, hasLength(4));
+      expect(client.calls, hasLength(6));
     });
 
     test('getGenreAnime resolves a genre slug to its display name', () async {

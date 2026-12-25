@@ -118,6 +118,7 @@ class AnimeVerseClient {
   String? _clientPrivateKey;
   String? _clientPublicKey;
   Future<void>? _pendingSession;
+  Future<void>? _pendingReset;
 
   static Dio _createDio(String baseUrl) {
     return Dio(
@@ -320,10 +321,7 @@ class AnimeVerseClient {
 
     if (allowRetry &&
         (response.statusCode == 428 || errorCode == 'ENC_SESSION_REQUIRED')) {
-      _session = null;
-      _clientPrivateKey = null;
-      _clientPublicKey = null;
-      await _store.clear();
+      await _resetSessionIfCurrent(session.sessionId);
       await ensureSession();
       return _request(
         method,
@@ -351,6 +349,26 @@ class AnimeVerseClient {
     }
 
     return decoded;
+  }
+
+  Future<void> _resetSessionIfCurrent(String failedSessionId) async {
+    if (_pendingReset != null) {
+      await _pendingReset;
+      return;
+    }
+    if (_session == null || _session!.sessionId != failedSessionId) {
+      return;
+    }
+    _session = null;
+    _clientPrivateKey = null;
+    _clientPublicKey = null;
+    final resetFuture = _store.clear();
+    _pendingReset = resetFuture;
+    try {
+      await resetFuture;
+    } finally {
+      _pendingReset = null;
+    }
   }
 
   String? _errorCode(Map<String, dynamic>? decoded) {

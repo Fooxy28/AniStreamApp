@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -54,6 +55,44 @@ bool isAllowedEmbedMainFrameNavigation(Uri? targetUri, Uri? activeEmbedUri) {
       targetHost == baseActiveHost ||
       targetHost.endsWith('.$activeHost') ||
       targetHost.endsWith('.$baseActiveHost');
+}
+
+/// Returns `true` if [rawUrl] points directly to a video media stream/file
+/// (e.g. `.mp4`, `.m3u8`, or Pixeldrain `/api/file/...`) rather than an HTML
+/// embed page.
+bool isDirectVideoUrl(String rawUrl) {
+  final uri = Uri.tryParse(rawUrl.trim());
+  if (uri == null) return false;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'http' && scheme != 'https') return false;
+
+  final path = uri.path.toLowerCase();
+  const videoExtensions = <String>['.mp4', '.webm', '.m3u8', '.mov', '.mkv'];
+  if (videoExtensions.any(path.endsWith)) {
+    return true;
+  }
+
+  final host = uri.host.toLowerCase();
+  final isPixeldrain = host == 'pixeldrain.com' || host.endsWith('.pixeldrain.com');
+  return isPixeldrain && path.startsWith('/api/file/');
+}
+
+/// Wraps a direct video URL in a minimal dark full-bleed HTML5 `<video>` page
+/// for consistent controls and fullscreen behavior inside Android WebView.
+String buildDirectVideoHtml(String videoUrl) {
+  final escapedUrl =
+      const HtmlEscape(HtmlEscapeMode.attribute).convert(videoUrl.trim());
+  return '<!DOCTYPE html>'
+      '<html><head><meta charset="utf-8">'
+      '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">'
+      '<style>'
+      'html,body{margin:0;padding:0;background:#000;width:100vw;height:100vh;overflow:hidden;}'
+      'video{width:100%;height:100%;object-fit:contain;background:#000;}'
+      '</style></head>'
+      '<body>'
+      '<video id="player" controls autoplay playsinline preload="metadata" '
+      'controlsList="nodownload" src="$escapedUrl"></video>'
+      '</body></html>';
 }
 
 /// Video player screen with integrated WebView embed, auto-fullscreen landscape,
@@ -297,7 +336,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _isWebViewLoading = true;
     });
 
-    await _webViewController?.loadUrl(
+    final controller = _webViewController;
+    if (controller == null) return;
+
+    if (isDirectVideoUrl(trimmed)) {
+      await controller.loadData(
+        data: buildDirectVideoHtml(trimmed),
+        baseUrl: WebUri(trimmed),
+        mimeType: 'text/html',
+        encoding: 'utf-8',
+      );
+      return;
+    }
+
+    await controller.loadUrl(
       urlRequest: URLRequest(
         url: WebUri(trimmed),
         headers: const <String, String>{'Referer': ''},
@@ -546,10 +598,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         fit: StackFit.expand,
         children: [
           InAppWebView(
-            initialUrlRequest: URLRequest(
-              url: WebUri(streamUrl),
-              headers: const <String, String>{'Referer': ''},
-            ),
+            initialData: isDirectVideoUrl(streamUrl)
+                ? InAppWebViewInitialData(
+                    data: buildDirectVideoHtml(streamUrl),
+                    baseUrl: WebUri(streamUrl),
+                    mimeType: 'text/html',
+                    encoding: 'utf-8',
+                  )
+                : null,
+            initialUrlRequest: isDirectVideoUrl(streamUrl)
+                ? null
+                : URLRequest(
+                    url: WebUri(streamUrl),
+                    headers: const <String, String>{'Referer': ''},
+                  ),
             initialSettings: InAppWebViewSettings(
               javaScriptEnabled: true,
               domStorageEnabled: true,

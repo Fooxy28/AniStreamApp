@@ -273,4 +273,44 @@ void main() {
       );
     });
   });
+
+  group('direct video HTML5 wrapper', () {
+    test('isDirectVideoUrl detects direct video files and pixeldrain API links',
+        () {
+      expect(
+        isDirectVideoUrl('https://storage.animekita.org/ro/720.mp4'),
+        isTrue,
+      );
+      expect(
+        isDirectVideoUrl('https://cdn.example.com/video.mp4?token=1&exp=999'),
+        isTrue,
+      );
+      expect(
+        isDirectVideoUrl('https://cdn.example.com/master.m3u8'),
+        isTrue,
+      );
+      expect(
+        isDirectVideoUrl('https://pixeldrain.com/api/file/abc123'),
+        isTrue,
+      );
+      expect(
+        isDirectVideoUrl('https://www.desustream.net/dstream/play/123'),
+        isFalse,
+      );
+      expect(
+        isDirectVideoUrl('javascript:alert(1)'),
+        isFalse,
+      );
+    });
+
+    test('buildDirectVideoHtml wraps video element and escapes attribute chars',
+        () {
+      const url = 'https://cdn.example.com/ep.mp4?a=1&b="2"';
+      final html = buildDirectVideoHtml(url);
+      expect(html, contains('<video'));
+      expect(html, contains('playsinline'));
+      expect(html, contains('controls'));
+      expect(html, contains('src="https://cdn.example.com/ep.mp4?a=1&amp;b=&quot;2&quot;"'));
+    });
+  });
 }
