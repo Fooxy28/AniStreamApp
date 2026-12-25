@@ -119,7 +119,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Tab 0: Beranda
-      expect(find.text('AniStream'), findsOneWidget);
+      expect(find.text('AniStreamApp'), findsOneWidget);
       expect(find.text('Sousou no Frieren'), findsOneWidget);
       expect(find.text('Beranda'), findsOneWidget);
       expect(find.text('Jelajah'), findsOneWidget);

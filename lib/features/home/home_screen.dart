@@ -95,7 +95,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ),
             ),
             const SizedBox(width: 10),
-            const Text('AniStream'),
+            const Text('AniStreamApp'),
           ],
         ),
         actions: [

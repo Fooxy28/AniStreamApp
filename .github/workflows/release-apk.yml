@@ -47,4 +47,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            ## Pilih File APK Sesuai Perangkat
+
+            | File APK | Cocok untuk Perangkat | Keterangan |
+            | --- | --- | --- |
+            | **`app-arm64-v8a-release.apk`** | Mayoritas HP Android modern (64-bit, Android 9+, keluaran ~2018 ke atas) seperti Samsung, Xiaomi/Redmi/POCO, OPPO, vivo, Realme, Infinix, Google Pixel, dll. | **Direkomendasikan** |
+            | **`app-armeabi-v7a-release.apk`** | HP Android 32-bit lama atau perangkat *entry-level*/RAM kecil yang menjalankan OS Android 32-bit. | Gunakan jika versi `arm64-v8a` gagal dipasang |
+            | **`app-x86_64-release.apk`** | Emulator Android di PC/laptop (BlueStacks, LDPlayer, Android Studio Emulator), Windows Subsystem for Android (WSA), atau Chromebook berprosesor Intel/AMD. | Khusus perangkat x86_64 |
+
+            > **Tips cepat:** Bingung pilih yang mana? Unduh **`app-arm64-v8a-release.apk`** terlebih dahulu. Jika muncul pesan *"Aplikasi tidak terpasang"*, baru coba **`app-armeabi-v7a-release.apk`**.
           files: build/app/outputs/flutter-apk/app-*-release.apk

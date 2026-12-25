@@ -21,9 +21,17 @@
 
 Unduh berkas APK rilis terbaru melalui halaman **[GitHub Releases](https://github.com/Fooxy28/AniStreamApp/releases)**:
 
-1. Buka [https://github.com/Fooxy28/AniStreamApp/releases](https://github.com/Fooxy28/AniStreamApp/releases).
-2. Pilih rilis terbaru, lalu unduh **`app-arm64-v8a-release.apk`** *(direkomendasikan untuk mayoritas ponsel Android 9+ modern)*.
-   - Jika perangkat menggunakan arsitektur 32-bit lama, gunakan `app-armeabi-v7a-release.apk`.
+1. Buka [https://github.com/Fooxy28/AniStreamApp/releases](https://github.com/Fooxy28/AniStreamApp/releases) dan pilih rilis terbaru.
+2. Pilih file APK sesuai perangkat kamu:
+
+| File APK | Cocok untuk Perangkat | Keterangan |
+| --- | --- | --- |
+| **`app-arm64-v8a-release.apk`** | Mayoritas HP Android modern (64-bit, Android 9+, keluaran ~2018 ke atas) seperti Samsung, Xiaomi/Redmi/POCO, OPPO, vivo, Realme, Infinix, Google Pixel, dll. | **Direkomendasikan** |
+| **`app-armeabi-v7a-release.apk`** | HP Android 32-bit lama atau perangkat *entry-level*/RAM kecil yang menjalankan OS Android 32-bit. | Gunakan jika versi `arm64-v8a` gagal dipasang |
+| **`app-x86_64-release.apk`** | Emulator Android di PC/laptop (BlueStacks, LDPlayer, Android Studio Emulator), Windows Subsystem for Android (WSA), atau Chromebook berprosesor Intel/AMD. | Khusus perangkat x86_64 |
+
+> **Tips cepat:** Bingung pilih yang mana? Unduh **`app-arm64-v8a-release.apk`** terlebih dahulu. Jika muncul pesan *"Aplikasi tidak terpasang"*, baru coba **`app-armeabi-v7a-release.apk`**.
+
 3. Buka berkas APK yang telah diunduh dan izinkan instalasi dari sumber tidak dikenal (*Install unknown apps*) jika diminta oleh sistem Android.
 
 ## Build Lokal

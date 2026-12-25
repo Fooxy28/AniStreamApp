@@ -165,7 +165,7 @@ class _AniStreamAppState extends State<AniStreamApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp.router(
-      title: 'AniStream',
+      title: 'AniStreamApp',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme,
       routerConfig: _router,
