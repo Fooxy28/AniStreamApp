@@ -9,7 +9,7 @@ import '../../core/widgets/state_views.dart';
 import '../../data/models/anime_models.dart';
 import '../../data/providers/app_providers.dart';
 
-/// Paginated anime catalog filtered by a specific Otakudesu genre.
+/// Paginated anime catalog filtered by a specific AnimeLovers genre.
 class GenreAnimeScreen extends ConsumerStatefulWidget {
   const GenreAnimeScreen({
     super.key,
@@ -80,8 +80,12 @@ class _GenreAnimeScreenState extends ConsumerState<GenreAnimeScreen> {
     }
 
     try {
-      final result = await ref.read(animeRepositoryProvider).getGenreAnime(
-            widget.genreId,
+      final result = await ref
+          .read(animeRepositoryProvider)
+          .getGenreAnime(
+            widget.genreTitle?.trim().isNotEmpty == true
+                ? widget.genreTitle!.trim()
+                : widget.genreId,
             page: page,
             forceRefresh: forceRefresh,
           );

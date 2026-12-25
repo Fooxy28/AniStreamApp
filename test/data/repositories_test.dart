@@ -1,351 +1,365 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
-import 'package:anistream_app/core/network/api_exception.dart';
-import 'package:anistream_app/core/network/dio_client.dart';
+import 'package:anistream_app/core/network/animeverse_client.dart';
 import 'package:anistream_app/core/network/memory_ttl_cache.dart';
-import 'package:anistream_app/core/storage/local_library_store.dart';
-import 'package:anistream_app/data/providers/app_providers.dart';
 import 'package:anistream_app/data/repositories/anime_repository.dart';
-import 'package:anistream_app/data/repositories/season_repository.dart';
-import 'package:dio/dio.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-typedef _MockHandler = ResponseBody Function(RequestOptions options);
+typedef _Handler = Future<Map<String, dynamic>> Function(
+  String path,
+  Map<String, dynamic>? query,
+);
 
-class _FakeHttpClientAdapter implements HttpClientAdapter {
-  _FakeHttpClientAdapter(this.handler);
+class _FakeAnimeVerseClient extends AnimeVerseClient {
+  _FakeAnimeVerseClient(this.handler) : super(store: InMemorySessionStore());
 
-  final _MockHandler handler;
-  int requestCount = 0;
+  final _Handler handler;
+  final List<({String path, Map<String, dynamic>? query})> calls =
+      <({String path, Map<String, dynamic>? query})>[];
 
   @override
-  Future<ResponseBody> fetch(
-    RequestOptions options,
-    Stream<Uint8List>? requestStream,
-    Future<void>? cancelFuture,
-  ) async {
-    requestCount++;
-    return handler(options);
+  Future<Map<String, dynamic>> getJson(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+  }) {
+    calls.add((path: path, query: queryParameters));
+    return handler(path, queryParameters);
   }
-
-  @override
-  void close({bool force = false}) {}
 }
 
-ResponseBody _jsonResponse(Object body, {int statusCode = 200}) {
-  return ResponseBody.fromString(
-    jsonEncode(body),
-    statusCode,
-    headers: const <String, List<String>>{
-      Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+Map<String, dynamic> _ok(dynamic data) => <String, dynamic>{
+      'success': true,
+      'data': data,
+      'timestamp': 1798215390,
+    };
+
+Map<String, dynamic> _ongoing(String slug, String title) => <String, dynamic>{
+      'id': 1,
+      'url': '$slug/',
+      'judul': title,
+      'cover': 'https://cdn/$slug.jpg',
+      'last_ch': 'Ep 12',
+      'last_up': 'Baru di Upload',
+    };
+
+Map<String, dynamic> _fullItem(String slug, String title) => <String, dynamic>{
+      'id': 2,
+      'url': slug,
+      'judul': title,
+      'cover': 'https://cdn/$slug.jpg',
+      'score': '8.14',
+      'type': 'TV',
+      'status': 'Completed',
+      'total_episode': 170,
+      'rilis': '03 Oktober 2017',
+      'studio': 'Studio Pierrot',
+      'genre': <String>['Action', 'Fantasy'],
+      'related': <Map<String, dynamic>>[],
+    };
+
+final Map<String, dynamic> _blackCloverDetail = <String, dynamic>{
+  'id': 153308,
+  'url': 'black-clover',
+  'judul': 'Black Clover',
+  'cover': 'https://cdn/black-clover.jpg',
+  'titleAlt': 'Black Clover',
+  'score': '8.14',
+  'type': 'TV',
+  'status': 'Completed',
+  'total_episode': 2,
+  'rilis': '03 Oktober 2017',
+  'studio': 'Studio Pierrot',
+  'sinopsis': 'Aster dan Yuno berebut gelar Kaisar Sihir.',
+  'genre': <String>['Action', 'Fantasy'],
+  'episodes': <Map<String, dynamic>>[
+    <String, dynamic>{'id': 148630, 'episode': '1', 'url': 'al-153308-1'},
+    <String, dynamic>{'id': 148631, 'episode': '2', 'url': 'al-153308-2'},
+  ],
+  'related': <Map<String, dynamic>>[
+    <String, dynamic>{
+      'id': 154261,
+      'url': 'blk-clver-s2-sub-indo',
+      'judul': 'Black Clover Season 2',
+      'cover': 'https://cdn/bc2.jpg',
     },
-  );
-}
+  ],
+};
+
+final Map<String, dynamic> _episodeJson = <String, dynamic>{
+  'id': 148631,
+  'series_id': 153308,
+  'episode': '2',
+  'url': 'al-153308-2',
+  'time_update': '1791482415',
+  'series': <String, dynamic>{
+    'id': 153308,
+    'url': 'black-clover/',
+    'judul': 'Black Clover',
+    'cover': 'https://cdn/black-clover.jpg',
+  },
+  'stream': <Map<String, dynamic>>[
+    <String, dynamic>{
+      'reso': '480p',
+      'video_data': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'provide': 871,
+          'reso': '480p',
+          'data': 'https://storage.animekita.org/ro/480.mp4',
+        },
+      ],
+    },
+    <String, dynamic>{
+      'reso': '720p',
+      'video_data': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'provide': 99,
+          'reso': '720p',
+          'data': 'https://pixeldrain.com/api/file/720?download',
+        },
+        <String, dynamic>{
+          'provide': 871,
+          'reso': '720p',
+          'data': 'https://storage.animekita.org/ro/720.mp4',
+        },
+      ],
+    },
+  ],
+};
 
 void main() {
-  group('AnimeRepository', () {
-    late Dio otakudesuDio;
-    late _FakeHttpClientAdapter adapter;
-    late MemoryTtlCache cache;
+  group('AnimeRepository (AnimeLovers API)', () {
+    late _FakeAnimeVerseClient client;
     late AnimeRepository repository;
+    late _Handler handler;
 
-    void setupMock(_MockHandler handler) {
-      otakudesuDio = Dio(BaseOptions(baseUrl: kOtakudesuBaseUrl));
-      adapter = _FakeHttpClientAdapter(handler);
-      otakudesuDio.httpClientAdapter = adapter;
-      cache = MemoryTtlCache();
-      repository = AnimeRepository(
-        dioClient: DioClient(otakudesuDio: otakudesuDio),
-        cache: cache,
-      );
-    }
+    setUp(() {
+      handler = (path, query) async => _ok(<dynamic>[]);
+      client = _FakeAnimeVerseClient((path, query) => handler(path, query));
+      repository = AnimeRepository(client: client, cache: MemoryTtlCache());
+    });
 
-    test('getHome parses mixed episodes types and caches for 5 minutes', () async {
-      setupMock((options) {
-        expect(options.path, '/home');
-        return _jsonResponse(<String, dynamic>{
-          'status': 'success',
-          'ok': true,
-          'data': <String, dynamic>{
-            'ongoing': <String, dynamic>{
-              'animeList': <Map<String, dynamic>>[
-                <String, dynamic>{
-                  'title': 'Ongoing A',
-                  'poster': 'https://img.test/a.jpg',
-                  'episodes': 10,
-                  'releaseDay': 'Jumat',
-                  'latestReleaseDate': '11 Des',
-                  'animeId': 'ongoing-a',
-                },
-              ],
-            },
-            'completed': <String, dynamic>{
-              'animeList': <Map<String, dynamic>>[
-                <String, dynamic>{
-                  'title': 'Completed B',
-                  'poster': 'https://img.test/b.jpg',
-                  'episodes': '24',
-                  'score': '8.10',
-                  'lastReleaseDate': '04 Des',
-                  'animeId': 'completed-b',
-                },
-              ],
-            },
-          },
-        });
-      });
+    test('getHome fetches all four sections in parallel and caches', () async {
+      handler = (path, query) async {
+        switch (path) {
+          case '/api/v1/series/ongoing':
+            return _ok(<Map<String, dynamic>>[
+              _ongoing('frieren-sub-indo', 'Sousou no Frieren'),
+            ]);
+          case '/api/v1/series/trending':
+            return _ok(<Map<String, dynamic>>[
+              _fullItem('black-clover', 'Black Clover'),
+            ]);
+          case '/api/v1/series/movie':
+            return _ok(<Map<String, dynamic>>[
+              <String, dynamic>{
+                'url': 'kizumonogatari-i',
+                'judul': 'Kizumonogatari I',
+                'cover': 'https://cdn/kizu.jpg',
+                'last_ch': 'Full Movie',
+                'last_up': 'Baru di Upload',
+              },
+            ]);
+          case '/api/v1/series/recommendation':
+            return _ok(<Map<String, dynamic>>[
+              _fullItem('wotaku', 'Wotaku ni Koi wa Muzukashii'),
+            ]);
+        }
+        return _ok(<dynamic>[]);
+      };
 
-      final first = await repository.getHome();
-      final second = await repository.getHome();
-      expect(adapter.requestCount, 1);
-      expect(first.ongoing.single.episodes, '10');
-      expect(second.completed.single.episodes, '24');
-      expect(second.completed.single.score, '8.10');
+      final home = await repository.getHome();
+      expect(home.ongoing.single.animeId, 'frieren-sub-indo');
+      expect(home.ongoing.single.episodes, '12');
+      expect(home.ongoing.single.latestReleaseDate, 'Baru di Upload');
+      expect(home.trending.single.title, 'Black Clover');
+      expect(home.trending.single.score, '8.14');
+      expect(home.movies.single.animeId, 'kizumonogatari-i');
+      expect(home.movies.single.episodes, isNull);
+      expect(home.recommendations.single.animeId, 'wotaku');
+
+      final callsAfterFirst = client.calls.length;
+      expect(callsAfterFirst, 4);
+
+      await repository.getHome();
+      expect(client.calls.length, callsAfterFirst);
 
       await repository.getHome(forceRefresh: true);
-      expect(adapter.requestCount, 2);
+      expect(client.calls.length, callsAfterFirst + 4);
     });
 
-    test('searchAnime filters out [batch] and -batch entries', () async {
-      setupMock((options) {
-        return _jsonResponse(<String, dynamic>{
-          'status': 'success',
-          'data': <String, dynamic>{
-            'animeList': <Map<String, dynamic>>[
-              <String, dynamic>{
-                'title': 'One Piece Subtitle Indonesia',
-                'poster': 'https://img.test/op.jpg',
-                'status': 'Ongoing',
-                'score': '8.54',
-                'animeId': '1piece-sub-indo',
-                'genreList': <Map<String, dynamic>>[
-                  <String, dynamic>{'title': 'Action', 'genreId': 'action'},
-                ],
-              },
-              <String, dynamic>{
-                'title': 'One Piece [Batch] Sub Indo',
-                'poster': 'https://img.test/op-b.jpg',
-                'animeId': '1piece-sub-indo-2',
-              },
-              <String, dynamic>{
-                'title': 'One Piece Movie',
-                'poster': 'https://img.test/op-m.jpg',
-                'animeId': '1piece-movie-batch',
-              },
-            ],
-          },
-        });
-      });
+    test('getOngoingAnime parses page and infers hasNextPage', () async {
+      handler = (path, query) async => _ok(
+            List<Map<String, dynamic>>.generate(
+              10,
+              (i) => _ongoing('series-$i', 'Series $i'),
+            ),
+          );
 
-      final results = await repository.searchAnime('one piece');
-      expect(results, hasLength(1));
-      expect(results.single.animeId, '1piece-sub-indo');
-      expect(results.single.genres.single.genreId, 'action');
+      final page = await repository.getOngoingAnime(page: 2);
+      expect(page.items, hasLength(10));
+      expect(page.pagination.currentPage, 2);
+      expect(page.pagination.hasPrevPage, isTrue);
+      expect(page.pagination.hasNextPage, isTrue);
+      expect(client.calls.single.path, '/api/v1/series/ongoing');
+      expect(client.calls.single.query, <String, dynamic>{'page': 2});
     });
 
-    test('getAnimeDetail and getEpisodeDetail handle alias keys defensively', () async {
-      setupMock((options) {
-        if (options.path.startsWith('/anime/')) {
-          return _jsonResponse(<String, dynamic>{
-            'status': 'success',
-            'data': <String, dynamic>{
-              'title': 'Frieren',
-              'poster': 'https://img.test/frieren.jpg',
-              'episodes': null,
-              'synopsis': <String, dynamic>{
-                'paragraphList': <String>['Para 1', 'Para 2'],
-              },
-              'episodeList': <Map<String, dynamic>>[
-                <String, dynamic>{
-                  'title': 'Frieren Episode 28 Subtitle Indonesia',
-                  'episodeId': 'frieren-episode-28-sub-indo',
-                },
-              ],
-            },
-          });
-        }
-        return _jsonResponse(<String, dynamic>{
-          'status': 'success',
-          'data': <String, dynamic>{
-            'title': 'Frieren Episode 28 Subtitle Indonesia',
-            'animeId': 'frieren-sub-indo',
-            'defaultStreamingUrl': 'https://embed.test/default',
-            'hasPrevEpisode': true,
-            'prevEpisode': <String, dynamic>{
-              'title': 'Prev',
-              'episodeId': 'frieren-episode-27-sub-indo',
-            },
-            'hasNextEpisode': false,
-            'nextEpisode': null,
-            'server': <String, dynamic>{
-              'qualityList': <Map<String, dynamic>>[
-                <String, dynamic>{
-                  'title': '720p',
-                  'serverList': <Map<String, dynamic>>[
-                    <String, dynamic>{'title': 'filedon', 'serverId': 'srv-1'},
-                  ],
-                },
-              ],
-            },
-            'downloadUrl': <String, dynamic>{
-              'qualityList': <Map<String, dynamic>>[
-                <String, dynamic>{
-                  'title': 'Mp4_720p',
-                  'size': '120 MB',
-                  'urlList': <Map<String, dynamic>>[
-                    <String, dynamic>{
-                      'title': 'GoFile',
-                      'url': 'https://gofile.test/1',
-                    },
-                  ],
-                },
-              ],
-            },
-          },
-        });
-      });
+    test('getCompleteAnime uses status=Completed filter', () async {
+      handler = (path, query) async => _ok(<Map<String, dynamic>>[
+            _fullItem('black-clover', 'Black Clover'),
+          ]);
 
-      final detail = await repository.getAnimeDetail('frieren-sub-indo');
-      expect(detail.episodes, isNull);
-      expect(detail.synopsisParagraphs, <String>['Para 1', 'Para 2']);
-      expect(detail.episodeList.single.normalizedLabel, 'Episode 28');
-
-      final episode = await repository.getEpisodeDetail('frieren-episode-28-sub-indo');
-      expect(episode.serverQualities.single.title, '720p');
-      expect(episode.downloadQualities.single.urls.single.title, 'GoFile');
-      expect(episode.hasPrevEpisode, isTrue);
-      expect(episode.prevEpisode?.episodeId, 'frieren-episode-27-sub-indo');
-    });
-
-    test('getServerUrl supports details.url and is NEVER cached', () async {
-      var call = 0;
-      setupMock((options) {
-        call++;
-        if (call == 1) {
-          return _jsonResponse(<String, dynamic>{
-            'status': 'success',
-            'data': <String, dynamic>{
-              'details': <String, dynamic>{'url': 'https://mirror.test/token-1'},
-            },
-          });
-        }
-        return _jsonResponse(<String, dynamic>{
-          'status': 'success',
-          'data': <String, dynamic>{'url': 'https://mirror.test/token-2'},
-        });
-      });
-
-      final first = await repository.getServerUrl('srv-1');
-      final second = await repository.getServerUrl('srv-1');
-      expect(first, 'https://mirror.test/token-1');
-      expect(second, 'https://mirror.test/token-2');
-      expect(adapter.requestCount, 2);
-    });
-
-    test('maps HTTP 429 to AppApiException with isRateLimited=true', () async {
-      setupMock((options) => _jsonResponse(<String, dynamic>{'error': 'limit'}, statusCode: 429));
-
+      final page = await repository.getCompleteAnime(page: 1);
+      expect(page.items.single.episodes, '170');
+      expect(page.pagination.hasNextPage, isFalse);
+      expect(client.calls.single.path, '/api/v1/series');
       expect(
-        () => repository.getSchedule(),
-        throwsA(
-          isA<AppApiException>()
-              .having((e) => e.isRateLimited, 'isRateLimited', isTrue)
-              .having((e) => e.statusCode, 'statusCode', 429),
-        ),
+        client.calls.single.query,
+        <String, dynamic>{'status': 'Completed', 'page': 1},
       );
     });
-  });
 
-  group('SeasonRepository', () {
-    test('parses AniList response, converts score, and caches for 10 minutes', () async {
-      final anilistDio = Dio(BaseOptions(baseUrl: kAnilistBaseUrl));
-      final adapter = _FakeHttpClientAdapter((options) {
-        return _jsonResponse(<String, dynamic>{
-          'data': <String, dynamic>{
-            'Page': <String, dynamic>{
-              'pageInfo': <String, dynamic>{
-                'currentPage': 1,
-                'lastPage': 4,
-                'hasNextPage': true,
-              },
-              'media': <Map<String, dynamic>>[
-                <String, dynamic>{
-                  'id': 195539,
-                  'title': <String, dynamic>{
-                    'romaji': 'Cyberpunk: Edgerunners 2',
-                    'english': null,
-                  },
-                  'coverImage': <String, dynamic>{
-                    'large': 'https://anilist.test/cover.png',
-                  },
-                  'averageScore': 82,
-                  'episodes': 10,
-                  'format': 'ONA',
-                },
-              ],
-            },
-          },
-        });
-      });
-      anilistDio.httpClientAdapter = adapter;
+    test('searchAnime sends search/page and parses paginated results', () async {
+      handler = (path, query) async => _ok(
+            List<Map<String, dynamic>>.generate(
+              10,
+              (i) => _fullItem('black-$i', 'Black $i'),
+            ),
+          );
 
-      final repo = SeasonRepository(
-        dioClient: DioClient(anilistDio: anilistDio),
-        cache: MemoryTtlCache(),
+      final result = await repository.searchAnime('black', page: 2);
+      expect(result.items, hasLength(10));
+      expect(result.items.first.genres.first.title, 'Action');
+      expect(result.pagination.currentPage, 2);
+      expect(result.pagination.hasNextPage, isTrue);
+      expect(client.calls.single.path, '/api/v1/series');
+      expect(
+        client.calls.single.query,
+        <String, dynamic>{'search': 'black', 'page': 2},
       );
-
-      final page1 = await repo.getSeasonAnime(season: 'FALL', year: 2026);
-      final cachedPage1 = await repo.getSeasonAnime(season: 'fall', year: 2026);
-      expect(adapter.requestCount, 1);
-      expect(page1.hasNextPage, isTrue);
-      expect(cachedPage1.items.single.formattedScore, '8.2');
-      expect(cachedPage1.items.single.displayTitle, 'Cyberpunk: Edgerunners 2');
     });
-  });
 
-  group('Riverpod library providers', () {
-    test('bookmarksProvider and watchHistoryProvider update reactively', () async {
-      SharedPreferences.setMockInitialValues(<String, Object>{});
-      final prefs = await SharedPreferences.getInstance();
+    test('searchAnime on an empty query returns empty without network', () async {
+      final result = await repository.searchAnime('   ');
+      expect(result.items, isEmpty);
+      expect(result.pagination.hasNextPage, isFalse);
+      expect(client.calls, isEmpty);
+    });
 
-      final container = ProviderContainer(
-        overrides: [
-          sharedPreferencesProvider.overrideWithValue(prefs),
-        ],
+    test('getCatalogList hits /series/{category} with page', () async {
+      handler = (path, query) async =>
+          _ok(<Map<String, dynamic>>[_fullItem('movie-1', 'Movie 1')]);
+
+      final result = await repository.getCatalogList('movie', page: 3);
+      expect(result.items.single.animeId, 'movie-1');
+      expect(client.calls.single.path, '/api/v1/series/movie');
+      expect(client.calls.single.query, <String, dynamic>{'page': 3});
+    });
+
+    test('getAnimeDetail maps genres, episodes, synopsis, and related', () async {
+      handler = (path, query) async => _ok(_blackCloverDetail);
+
+      final detail = await repository.getAnimeDetail('black-clover/');
+      expect(detail.animeId, 'black-clover');
+      expect(detail.title, 'Black Clover');
+      expect(detail.episodes, '2');
+      expect(detail.studios, 'Studio Pierrot');
+      expect(detail.aired, '03 Oktober 2017');
+      expect(detail.genres.map((g) => g.title), <String>['Action', 'Fantasy']);
+      expect(detail.synopsisText, contains('Kaisar Sihir'));
+      expect(detail.episodeList, hasLength(2));
+      expect(detail.episodeList.first.episodeId, '148630');
+      expect(detail.episodeList.first.title, 'Episode 1');
+      expect(detail.episodeList.first.normalizedLabel, 'Episode 1');
+      expect(detail.recommendedAnimeList.single.animeId, 'blk-clver-s2-sub-indo');
+      expect(client.calls.single.path, '/api/v1/series/black-clover');
+    });
+
+    test('getEpisodeDetail combines stream groups with series navigation',
+        () async {
+      handler = (path, query) async {
+        if (path == '/api/v1/episodes/148631') return _ok(_episodeJson);
+        if (path == '/api/v1/series/black-clover') {
+          return _ok(_blackCloverDetail);
+        }
+        return _ok(<dynamic>[]);
+      };
+
+      final episode = await repository.getEpisodeDetail('148631');
+      expect(episode.episodeId, '148631');
+      expect(episode.animeId, 'black-clover');
+      expect(episode.title, 'Black Clover Episode 2');
+      expect(episode.normalizedLabel, 'Episode 2');
+      expect(episode.defaultStreamingUrl,
+          'https://storage.animekita.org/ro/720.mp4');
+      expect(episode.serverQualities.map((q) => q.title), <String>['480p', '720p']);
+      expect(
+        episode.serverQualities.last.serverList.map((m) => m.title),
+        <String>['Pixeldrain', 'AnimeKita'],
       );
-      addTearDown(container.dispose);
+      expect(
+        episode.serverQualities.last.serverList.first.serverId,
+        'https://pixeldrain.com/api/file/720',
+      );
+      expect(
+        episode.downloadQualities.last.urls.first.url,
+        'https://pixeldrain.com/api/file/720?download',
+      );
+      expect(episode.downloadQualities.last.urls, hasLength(2));
+      expect(episode.hasPrevEpisode, isTrue);
+      expect(episode.prevEpisode?.episodeId, '148630');
+      expect(episode.hasPrevEpisode, isTrue);
+      expect(episode.hasNextEpisode, isFalse);
+      expect(episode.nextEpisode, isNull);
+      expect(episode.episodeList, hasLength(2));
+      expect(episode.type, 'TV');
+      expect(episode.genres.first.title, 'Action');
+      expect(episode.releaseTime, isNotNull);
+    });
 
-      expect(container.read(bookmarksProvider), isEmpty);
-      expect(container.read(watchHistoryProvider), isEmpty);
+    test('getGenres aggregates unique sorted genres from series payloads',
+        () async {
+      handler = (path, query) async => _ok(<Map<String, dynamic>>[
+            _fullItem('a', 'A')..['genre'] = <String>['Fantasy', 'Action'],
+            _fullItem('b', 'B')..['genre'] = <String>['Slice of Life'],
+          ]);
 
-      final added = await container.read(bookmarksProvider.notifier).toggle(
-            SavedBookmark(
-              animeId: 'frieren',
-              title: 'Frieren',
-              poster: 'https://img.test/f.jpg',
-              savedAt: DateTime(2026, 12, 11),
-            ),
-          );
-      expect(added, isTrue);
-      expect(container.read(bookmarksProvider), hasLength(1));
+      final genres = await repository.getGenres();
+      expect(
+        genres.map((g) => g.title).toList(),
+        <String>['Action', 'Fantasy', 'Slice of Life'],
+      );
+      expect(genres.first.genreId, 'action');
+      expect(client.calls, hasLength(4));
+    });
 
-      await container.read(watchHistoryProvider.notifier).record(
-            WatchHistoryItem(
-              episodeId: 'frieren-ep-1',
-              episodeTitle: 'Episode 1',
-              animeId: 'frieren',
-              animeTitle: 'Frieren',
-              poster: 'https://img.test/f.jpg',
-              watchedAt: DateTime(2026, 12, 11),
-            ),
-          );
-      expect(container.read(watchHistoryProvider), hasLength(1));
+    test('getGenreAnime resolves a genre slug to its display name', () async {
+      handler = (path, query) async {
+        if (path == '/api/v1/series' && query?['genre'] != null) {
+          return _ok(<Map<String, dynamic>>[
+            _fullItem('slice-1', 'Slice Anime')
+              ..['genre'] = <String>['Slice of Life'],
+          ]);
+        }
+        return _ok(<Map<String, dynamic>>[
+          _fullItem('a', 'A')..['genre'] = <String>['Slice of Life'],
+        ]);
+      };
 
-      await container.read(watchHistoryProvider.notifier).clearAll();
-      expect(container.read(watchHistoryProvider), isEmpty);
+      final result = await repository.getGenreAnime('slice-of-life', page: 1);
+      expect(result.items.single.animeId, 'slice-1');
+      final genreCall = client.calls.last;
+      expect(genreCall.path, '/api/v1/series');
+      expect(genreCall.query?['genre'], 'Slice of Life');
+      expect(genreCall.query?['page'], 1);
+    });
+
+    test('getServerUrl returns direct MP4 URLs without network', () async {
+      const url = 'https://storage.animekita.org/ro/abc-123.mp4';
+      expect(await repository.getServerUrl(url), url);
+      expect(client.calls, isEmpty);
+      expect(
+        () => repository.getServerUrl('not-a-url'),
+        throwsA(isA<Exception>()),
+      );
     });
   });
 }

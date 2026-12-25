@@ -11,8 +11,8 @@ import '../../core/widgets/state_views.dart';
 import '../../data/models/anime_models.dart';
 import '../../data/providers/app_providers.dart';
 
-/// Global anime search screen with 400ms debounced input and `[batch]`-filtered
-/// results from Otakudesu.
+/// Global anime search screen with 400ms debounced input and paginated results
+/// from `GET /api/v1/series?search={keyword}&page={page}`.
 class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({
     super.key,
@@ -28,13 +28,18 @@ class SearchScreen extends ConsumerStatefulWidget {
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
+  final ScrollController _scrollController = ScrollController();
   Timer? _debounce;
 
   List<SearchAnimeItem> _results = const <SearchAnimeItem>[];
   String _activeQuery = '';
+  int _currentPage = 1;
+  bool _hasNextPage = true;
   bool _isLoading = false;
+  bool _isLoadingMore = false;
   bool _hasSearched = false;
   String? _errorMessage;
+  String? _loadMoreError;
   int _requestToken = 0;
 
   @override
@@ -43,6 +48,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final initial = widget.initialQuery?.trim() ?? '';
     _controller = TextEditingController(text: initial);
     _focusNode = FocusNode();
+    _scrollController.addListener(_onScroll);
 
     if (initial.isNotEmpty) {
       _activeQuery = initial;
@@ -53,9 +59,23 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _scrollController
+      ..removeListener(_onScroll)
+      ..dispose();
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_isLoading || _isLoadingMore || !_hasNextPage) return;
+    if (_loadMoreError != null || _activeQuery.isEmpty) return;
+    final maxScroll = _scrollController.position.maxScrollExtent;
+    final currentScroll = _scrollController.position.pixels;
+    if (maxScroll - currentScroll <= 320) {
+      _loadMore();
+    }
   }
 
   void _onQueryChanged(String value) {
@@ -68,9 +88,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       setState(() {
         _activeQuery = '';
         _results = const <SearchAnimeItem>[];
+        _currentPage = 1;
+        _hasNextPage = false;
         _isLoading = false;
+        _isLoadingMore = false;
         _hasSearched = false;
         _errorMessage = null;
+        _loadMoreError = null;
       });
       return;
     }
@@ -94,9 +118,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     setState(() {
       _activeQuery = '';
       _results = const <SearchAnimeItem>[];
+      _currentPage = 1;
+      _hasNextPage = false;
       _isLoading = false;
+      _isLoadingMore = false;
       _hasSearched = false;
       _errorMessage = null;
+      _loadMoreError = null;
     });
     _focusNode.requestFocus();
   }
@@ -109,16 +137,24 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     setState(() {
       _activeQuery = query;
       _isLoading = true;
+      _isLoadingMore = false;
       _errorMessage = null;
+      _loadMoreError = null;
+      _currentPage = 1;
+      _hasNextPage = true;
     });
 
     try {
-      final items = await ref
-          .read(animeRepositoryProvider)
-          .searchAnime(query, forceRefresh: forceRefresh);
+      final result = await ref.read(animeRepositoryProvider).searchAnime(
+            query,
+            page: 1,
+            forceRefresh: forceRefresh,
+          );
       if (!mounted || token != _requestToken) return;
       setState(() {
-        _results = items;
+        _results = result.items;
+        _currentPage = result.pagination.currentPage;
+        _hasNextPage = result.pagination.hasNextPage && result.items.isNotEmpty;
         _isLoading = false;
         _hasSearched = true;
         _errorMessage = null;
@@ -132,6 +168,48 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         _isLoading = false;
         _hasSearched = true;
         _errorMessage = message;
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_isLoadingMore || !_hasNextPage) return;
+    final token = _requestToken;
+    final nextPage = _currentPage + 1;
+    setState(() {
+      _isLoadingMore = true;
+      _loadMoreError = null;
+    });
+
+    try {
+      final result = await ref.read(animeRepositoryProvider).searchAnime(
+            _activeQuery,
+            page: nextPage,
+          );
+      if (!mounted || token != _requestToken) return;
+      final existingIds = _results.map((item) => item.animeId).toSet();
+      final merged = <SearchAnimeItem>[..._results];
+      for (final item in result.items) {
+        if (existingIds.add(item.animeId)) {
+          merged.add(item);
+        }
+      }
+      setState(() {
+        _results = merged;
+        _currentPage = result.pagination.currentPage;
+        _hasNextPage =
+            result.pagination.hasNextPage && result.items.isNotEmpty;
+        _isLoadingMore = false;
+        _loadMoreError = null;
+      });
+    } catch (error) {
+      if (!mounted || token != _requestToken) return;
+      final message = error is AppApiException
+          ? error.userMessage
+          : 'Gagal memuat hasil berikutnya.';
+      setState(() {
+        _isLoadingMore = false;
+        _loadMoreError = message;
       });
     }
   }
@@ -220,6 +298,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final columns = _columnsForWidth(MediaQuery.sizeOf(context).width);
 
     return CustomScrollView(
+      controller: _scrollController,
+      physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         SliverToBoxAdapter(
           child: Padding(
@@ -233,7 +313,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           ),
         ),
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
           sliver: SliverGrid(
             delegate: SliverChildBuilderDelegate(
               (context, index) {
@@ -271,7 +351,58 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ),
           ),
         ),
+        SliverToBoxAdapter(child: _buildFooter(context)),
       ],
     );
+  }
+
+  Widget _buildFooter(BuildContext context) {
+    if (_isLoadingMore) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 20),
+        child: Center(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(strokeWidth: 2.5),
+          ),
+        ),
+      );
+    }
+
+    if (_loadMoreError != null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        child: Column(
+          children: [
+            Text(
+              _loadMoreError!,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _loadMore,
+              icon: const Icon(Icons.refresh_rounded, size: 16),
+              label: const Text('Muat Halaman Berikutnya'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (!_hasNextPage) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+        child: Center(
+          child: Text(
+            'Semua hasil sudah ditampilkan.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+      );
+    }
+
+    return const SizedBox(height: 24);
   }
 }

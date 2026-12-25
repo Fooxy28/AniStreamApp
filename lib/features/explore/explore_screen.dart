@@ -4,15 +4,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/network/api_exception.dart';
 import '../../core/theme/app_colors.dart';
-import '../../core/theme/app_theme.dart';
 import '../../core/widgets/anime_poster_card.dart';
 import '../../core/widgets/state_views.dart';
 import '../../data/models/anime_models.dart';
 import '../../data/providers/app_providers.dart';
 
 /// Explore tab with two sub-tabs:
-/// 1. **Musim** (AniList seasonal catalog with season/year/sort filters)
-/// 2. **Genre** (Otakudesu genre chips)
+/// 1. **Katalog** — Ongoing, Trending, Film, dan Rekomendasi dari AnimeLovers.
+/// 2. **Genre** — daftar genre yang diagregasi dari payload series.
 class ExploreScreen extends StatelessWidget {
   const ExploreScreen({super.key});
 
@@ -33,14 +32,14 @@ class ExploreScreen extends StatelessWidget {
           ],
           bottom: const TabBar(
             tabs: [
-              Tab(text: 'Musim'),
+              Tab(text: 'Katalog'),
               Tab(text: 'Genre'),
             ],
           ),
         ),
         body: const TabBarView(
           children: [
-            _SeasonExploreTab(),
+            _CatalogExploreTab(),
             _GenreExploreTab(),
           ],
         ),
@@ -49,37 +48,33 @@ class ExploreScreen extends StatelessWidget {
   }
 }
 
-class _SeasonOption {
-  const _SeasonOption(this.value, this.label);
+class _CatalogOption {
+  const _CatalogOption(this.value, this.label);
 
   final String value;
   final String label;
 }
 
-const List<_SeasonOption> _kSeasonOptions = <_SeasonOption>[
-  _SeasonOption('WINTER', 'Musim Dingin'),
-  _SeasonOption('SPRING', 'Musim Semi'),
-  _SeasonOption('SUMMER', 'Musim Panas'),
-  _SeasonOption('FALL', 'Musim Gugur'),
+const List<_CatalogOption> _kCatalogOptions = <_CatalogOption>[
+  _CatalogOption('ongoing', 'Sedang Tayang'),
+  _CatalogOption('trending', 'Trending'),
+  _CatalogOption('movie', 'Film'),
+  _CatalogOption('recommendation', 'Rekomendasi'),
 ];
 
-class _SeasonExploreTab extends ConsumerStatefulWidget {
-  const _SeasonExploreTab();
+class _CatalogExploreTab extends ConsumerStatefulWidget {
+  const _CatalogExploreTab();
 
   @override
-  ConsumerState<_SeasonExploreTab> createState() => _SeasonExploreTabState();
+  ConsumerState<_CatalogExploreTab> createState() => _CatalogExploreTabState();
 }
 
-class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
+class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
     with AutomaticKeepAliveClientMixin {
   final ScrollController _scrollController = ScrollController();
 
-  late String _selectedSeason;
-  late int _selectedYear;
-  late final List<int> _availableYears;
-  String _selectedSort = 'POPULARITY_DESC';
-
-  final List<SeasonAnimeItem> _items = <SeasonAnimeItem>[];
+  String _selectedCategory = 'trending';
+  final List<SearchAnimeItem> _items = <SearchAnimeItem>[];
   int _currentPage = 1;
   bool _hasNextPage = true;
   bool _isInitialLoading = true;
@@ -94,15 +89,6 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
-    _selectedYear = now.year;
-    _selectedSeason = _seasonForMonth(now.month);
-    final maxYear = now.year >= 2000 ? now.year : 2026;
-    _availableYears = List<int>.generate(
-      maxYear - 2000 + 1,
-      (index) => maxYear - index,
-      growable: false,
-    );
     _scrollController.addListener(_onScroll);
     _fetchPage(1);
   }
@@ -113,13 +99,6 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
       ..removeListener(_onScroll)
       ..dispose();
     super.dispose();
-  }
-
-  String _seasonForMonth(int month) {
-    if (month <= 3) return 'WINTER';
-    if (month <= 6) return 'SPRING';
-    if (month <= 9) return 'SUMMER';
-    return 'FALL';
   }
 
   void _onScroll() {
@@ -134,20 +113,10 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
     }
   }
 
-  void _applyFilter({String? season, int? year, String? sort}) {
-    final nextSeason = season ?? _selectedSeason;
-    final nextYear = year ?? _selectedYear;
-    final nextSort = sort ?? _selectedSort;
-    if (nextSeason == _selectedSeason &&
-        nextYear == _selectedYear &&
-        nextSort == _selectedSort) {
-      return;
-    }
-
+  void _applyCategory(String value) {
+    if (value == _selectedCategory) return;
     setState(() {
-      _selectedSeason = nextSeason;
-      _selectedYear = nextYear;
-      _selectedSort = nextSort;
+      _selectedCategory = value;
       _items.clear();
       _currentPage = 1;
       _hasNextPage = true;
@@ -179,11 +148,9 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
     }
 
     try {
-      final result = await ref.read(seasonRepositoryProvider).getSeasonAnime(
-            season: _selectedSeason,
-            year: _selectedYear,
+      final result = await ref.read(animeRepositoryProvider).getCatalogList(
+            _selectedCategory,
             page: page,
-            sort: _selectedSort,
             forceRefresh: forceRefresh,
           );
       if (!mounted || token != _requestToken) return;
@@ -194,15 +161,15 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
             ..clear()
             ..addAll(result.items);
         } else {
-          final existingIds = _items.map((e) => e.id).toSet();
+          final existingIds = _items.map((e) => e.animeId).toSet();
           for (final item in result.items) {
-            if (existingIds.add(item.id)) {
+            if (existingIds.add(item.animeId)) {
               _items.add(item);
             }
           }
         }
-        _currentPage = result.currentPage;
-        _hasNextPage = result.hasNextPage && result.items.isNotEmpty;
+        _currentPage = result.pagination.currentPage;
+        _hasNextPage = result.pagination.hasNextPage && result.items.isNotEmpty;
         _isInitialLoading = false;
         _isLoadingMore = false;
         _initialError = null;
@@ -212,7 +179,7 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
       if (!mounted || token != _requestToken) return;
       final message = error is AppApiException
           ? error.userMessage
-          : 'Gagal memuat katalog musim. Silakan coba lagi.';
+          : 'Gagal memuat katalog. Silakan coba lagi.';
 
       setState(() {
         _isInitialLoading = false;
@@ -243,14 +210,26 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
 
     return Column(
       children: [
-        _SeasonFilterBar(
-          selectedSeason: _selectedSeason,
-          selectedYear: _selectedYear,
-          availableYears: _availableYears,
-          selectedSort: _selectedSort,
-          onSeasonChanged: (season) => _applyFilter(season: season),
-          onYearChanged: (year) => _applyFilter(year: year),
-          onSortChanged: (sort) => _applyFilter(sort: sort),
+        Container(
+          color: AppColors.canvas,
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: _kCatalogOptions.map((option) {
+                final selected = option.value == _selectedCategory;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(option.label),
+                    selected: selected,
+                    showCheckmark: false,
+                    onSelected: (_) => _applyCategory(option.value),
+                  ),
+                );
+              }).toList(growable: false),
+            ),
+          ),
         ),
         const Divider(height: 1),
         Expanded(
@@ -277,7 +256,7 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
           SizedBox(
             height: 360,
             child: AppErrorView(
-              title: 'Gagal Memuat Musim',
+              title: 'Gagal Memuat Katalog',
               message: _initialError!,
               onRetry: () => _fetchPage(1, forceRefresh: true),
             ),
@@ -293,8 +272,8 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
           SizedBox(
             height: 360,
             child: AppEmptyView(
-              title: 'Tidak Ada Anime di Musim Ini',
-              message: 'Coba pilih kombinasi musim atau tahun lain.',
+              title: 'Katalog Kosong',
+              message: 'Coba pilih kategori lain atau tarik ke bawah untuk memuat ulang.',
               icon: Icons.calendar_month_outlined,
             ),
           ),
@@ -314,22 +293,24 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
             delegate: SliverChildBuilderDelegate(
               (context, index) {
                 final item = _items[index];
-                final score = item.formattedScore;
                 final subtitleParts = <String>[
-                  if (item.format != null && item.format!.isNotEmpty)
-                    item.format!,
-                  if (item.episodes != null && item.episodes!.isNotEmpty)
-                    '${item.episodes} Ep',
+                  if (item.type != null && item.type!.isNotEmpty) item.type!,
+                  if (item.genres.isNotEmpty) item.genres.first.title,
                 ];
                 return AnimePosterCard(
-                  title: item.displayTitle,
-                  posterUrl: item.coverImage,
-                  topRightBadge: score != null ? '★ $score' : null,
+                  title: item.title,
+                  posterUrl: item.poster,
+                  topLeftBadge:
+                      (item.status != null && item.status!.isNotEmpty)
+                          ? item.status
+                          : null,
+                  topLeftBadgeAccent:
+                      item.status?.toLowerCase().contains('ongoing') ?? false,
+                  topRightBadge: (item.score != null && item.score!.isNotEmpty)
+                      ? '★ ${item.score}'
+                      : null,
                   subtitle: subtitleParts.join(' • '),
-                  onTap: () {
-                    final encoded = Uri.encodeQueryComponent(item.romajiTitle);
-                    context.push('/search?q=$encoded');
-                  },
+                  onTap: () => context.push('/anime/${item.animeId}'),
                 );
               },
               childCount: _items.length,
@@ -342,9 +323,7 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
             ),
           ),
         ),
-        SliverToBoxAdapter(
-          child: _buildFooter(context),
-        ),
+        SliverToBoxAdapter(child: _buildFooter(context)),
       ],
     );
   }
@@ -389,7 +368,7 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
         child: Center(
           child: Text(
-            'Akhir daftar musim ini.',
+            'Akhir daftar katalog ini.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ),
@@ -397,107 +376,6 @@ class _SeasonExploreTabState extends ConsumerState<_SeasonExploreTab>
     }
 
     return const SizedBox(height: 24);
-  }
-}
-
-class _SeasonFilterBar extends StatelessWidget {
-  const _SeasonFilterBar({
-    required this.selectedSeason,
-    required this.selectedYear,
-    required this.availableYears,
-    required this.selectedSort,
-    required this.onSeasonChanged,
-    required this.onYearChanged,
-    required this.onSortChanged,
-  });
-
-  final String selectedSeason;
-  final int selectedYear;
-  final List<int> availableYears;
-  final String selectedSort;
-  final ValueChanged<String> onSeasonChanged;
-  final ValueChanged<int> onYearChanged;
-  final ValueChanged<String> onSortChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      color: AppColors.canvas,
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: _kSeasonOptions.map((option) {
-                final selected = option.value == selectedSeason;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(option.label),
-                    selected: selected,
-                    showCheckmark: false,
-                    onSelected: (_) => onSeasonChanged(option.value),
-                  ),
-                );
-              }).toList(growable: false),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Container(
-                height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: AppRadii.borderMd,
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<int>(
-                    value: selectedYear,
-                    dropdownColor: AppColors.elevated,
-                    icon: const Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 18,
-                      color: AppColors.textMuted,
-                    ),
-                    style: Theme.of(context).textTheme.labelMedium,
-                    items: availableYears
-                        .map(
-                          (year) => DropdownMenuItem<int>(
-                            value: year,
-                            child: Text('$year'),
-                          ),
-                        )
-                        .toList(growable: false),
-                    onChanged: (value) {
-                      if (value != null) onYearChanged(value);
-                    },
-                  ),
-                ),
-              ),
-              const Spacer(),
-              ChoiceChip(
-                label: const Text('Populer'),
-                selected: selectedSort == 'POPULARITY_DESC',
-                showCheckmark: false,
-                onSelected: (_) => onSortChanged('POPULARITY_DESC'),
-              ),
-              const SizedBox(width: 8),
-              ChoiceChip(
-                label: const Text('Skor'),
-                selected: selectedSort == 'SCORE_DESC',
-                showCheckmark: false,
-                onSelected: (_) => onSortChanged('SCORE_DESC'),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
   }
 }
 
@@ -524,20 +402,19 @@ class _GenreExploreTabState extends ConsumerState<_GenreExploreTab>
   }
 
   Future<void> _loadGenres({bool forceRefresh = false}) async {
-    if (!forceRefresh && _genres.isEmpty) {
+    if (_genres.isEmpty) {
       setState(() {
         _isLoading = true;
         _errorMessage = null;
       });
     }
-
     try {
-      final result = await ref
+      final genres = await ref
           .read(animeRepositoryProvider)
           .getGenres(forceRefresh: forceRefresh);
       if (!mounted) return;
       setState(() {
-        _genres = result;
+        _genres = genres;
         _isLoading = false;
         _errorMessage = null;
       });
@@ -545,17 +422,11 @@ class _GenreExploreTabState extends ConsumerState<_GenreExploreTab>
       if (!mounted) return;
       final message = error is AppApiException
           ? error.userMessage
-          : 'Gagal memuat daftar genre. Silakan coba lagi.';
-      if (_genres.isNotEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(message)),
-        );
-      } else {
-        setState(() {
-          _isLoading = false;
-          _errorMessage = message;
-        });
-      }
+          : 'Gagal memuat daftar genre.';
+      setState(() {
+        _isLoading = false;
+        _errorMessage = message;
+      });
     }
   }
 
@@ -563,124 +434,57 @@ class _GenreExploreTabState extends ConsumerState<_GenreExploreTab>
   Widget build(BuildContext context) {
     super.build(context);
 
-    return RefreshIndicator(
-      color: AppColors.accentCue,
-      backgroundColor: AppColors.surface,
-      onRefresh: () => _loadGenres(forceRefresh: true),
-      child: _buildBody(context),
-    );
-  }
-
-  Widget _buildBody(BuildContext context) {
     if (_isLoading && _genres.isEmpty) {
-      return ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(16),
-        children: [
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: List<Widget>.generate(
-              18,
-              (index) => SkeletonBox(
-                width: 78 + (index % 4) * 18,
-                height: 38,
-                borderRadius: AppRadii.borderMd,
-              ),
-            ),
-          ),
-        ],
-      );
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2.5));
     }
 
     if (_errorMessage != null && _genres.isEmpty) {
-      return ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        children: [
-          SizedBox(
-            height: 360,
-            child: AppErrorView(
-              title: 'Gagal Memuat Genre',
-              message: _errorMessage!,
-              onRetry: () => _loadGenres(forceRefresh: true),
-            ),
-          ),
-        ],
+      return AppErrorView(
+        title: 'Gagal Memuat Genre',
+        message: _errorMessage!,
+        onRetry: () => _loadGenres(forceRefresh: true),
       );
     }
 
     if (_genres.isEmpty) {
-      return ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        children: const [
-          SizedBox(
-            height: 360,
-            child: AppEmptyView(
-              title: 'Genre Tidak Tersedia',
-              message: 'Tarik ke bawah untuk mencoba memuat ulang.',
-              icon: Icons.category_outlined,
-            ),
-          ),
-        ],
+      return const AppEmptyView(
+        title: 'Belum Ada Genre',
+        message: 'Tarik ke bawah untuk memuat ulang daftar genre.',
+        icon: Icons.category_outlined,
       );
     }
 
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
-      children: [
-        Text(
-          'Pilih genre untuk menelusuri koleksi anime',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        const SizedBox(height: 14),
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: _genres.map((genre) {
-            return Material(
-              color: AppColors.surface,
-              shape: const RoundedRectangleBorder(
-                borderRadius: AppRadii.borderMd,
-                side: BorderSide(color: AppColors.border),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: () {
-                  final encodedTitle = Uri.encodeQueryComponent(genre.title);
-                  context.push('/genre/${genre.genreId}?title=$encodedTitle');
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: const BoxDecoration(
-                          color: AppColors.accentCue,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        genre.title,
-                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                              fontSize: 13,
-                            ),
-                      ),
-                    ],
-                  ),
+    return RefreshIndicator(
+      color: AppColors.accentCue,
+      backgroundColor: AppColors.surface,
+      onRefresh: () => _loadGenres(forceRefresh: true),
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+        children: [
+          Text(
+            'Pilih genre untuk melihat daftar anime.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: AppColors.textMuted,
                 ),
-              ),
-            );
-          }).toList(growable: false),
-        ),
-      ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _genres.map((genre) {
+              return ActionChip(
+                label: Text(genre.title),
+                onPressed: () {
+                  final encodedId = Uri.encodeComponent(genre.genreId);
+                  final encodedTitle = Uri.encodeComponent(genre.title);
+                  context.push('/genre/$encodedId?title=$encodedTitle');
+                },
+              );
+            }).toList(growable: false),
+          ),
+        ],
+      ),
     );
   }
 }

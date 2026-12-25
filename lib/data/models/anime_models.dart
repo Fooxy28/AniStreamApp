@@ -1,41 +1,101 @@
-/// Immutable data models for Otakudesu REST API and AniList GraphQL API.
+/// Immutable data models for the AnimeLovers V3 API (`api.animeverse.id`).
+///
+/// The backend returns `{success, message, data, timestamp}` envelopes where
+/// every body is encrypted (OpenSSL `Salted__` AES-256-CBC). Models expose the
+/// same UI-facing field names the screens already consume while normalising
+/// backend naming (`judul`, `cover`, `url` slug, `total_episode`, `genre`, ...).
 library;
 
 import '../../core/utils/anime_text_utils.dart';
 import '../../core/utils/defensive_json.dart';
 
-/// Home screen aggregate data containing ongoing and completed anime lists.
+/// Removes trailing slashes from a series/episode slug.
+String _cleanSlug(String raw) {
+  var value = raw.trim();
+  while (value.endsWith('/')) {
+    value = value.substring(0, value.length - 1);
+  }
+  return value;
+}
+
+String _slugFrom(Map<String, dynamic> json) => _cleanSlug(
+      readString(json, 'url', aliases: const <String>['animeId', 'slug']),
+    );
+
+/// Parses an episode count from `total_episode`, `last_ch`, or a numeric list.
+String? _episodeCountFrom(Map<String, dynamic> json) {
+  final total = parseEpisodesCount(json['total_episode']);
+  if (total != null) return total;
+
+  final lastChapter = readNullableString(json, 'last_ch');
+  if (lastChapter != null) {
+    final match = RegExp(r'([0-9]+(?:\.[0-9]+)?)').firstMatch(lastChapter);
+    if (match != null) return match.group(1);
+  }
+
+  final rawEpisodes = json['episodes'];
+  if (rawEpisodes is List) {
+    return rawEpisodes.length.toString();
+  }
+  return parseEpisodesCount(rawEpisodes);
+}
+
+/// Parses `genre` (list of names) into [GenreItem]s.
+List<GenreItem> _genresFrom(Map<String, dynamic> json) {
+  final raw = readList(
+    json,
+    'genre',
+    aliases: const <String>['genreList', 'genres'],
+  );
+  final result = <GenreItem>[];
+  for (final item in raw) {
+    if (item is String) {
+      final name = item.trim();
+      if (name.isNotEmpty) result.add(GenreItem.fromName(name));
+    } else if (item is Map) {
+      final genre = GenreItem.fromJson(asJsonMap(item));
+      if (genre.title.isNotEmpty) result.add(genre);
+    }
+  }
+  return List<GenreItem>.unmodifiable(result);
+}
+
+/// Formats a Unix epoch (seconds or milliseconds, number or string) as
+/// `yyyy-MM-dd`.
+String? formatAnimeVerseTimestamp(dynamic value) {
+  if (value == null) return null;
+  int? raw;
+  if (value is int) {
+    raw = value;
+  } else if (value is num) {
+    raw = value.toInt();
+  } else {
+    raw = int.tryParse(value.toString().trim());
+  }
+  if (raw == null || raw <= 0) return null;
+  final millis = raw < 100000000000 ? raw * 1000 : raw;
+  final date = DateTime.fromMillisecondsSinceEpoch(millis);
+  final month = date.month.toString().padLeft(2, '0');
+  final day = date.day.toString().padLeft(2, '0');
+  return '${date.year}-$month-$day';
+}
+
+/// Home screen aggregate data containing all AnimeLovers catalog sections.
 class HomeData {
   const HomeData({
     required this.ongoing,
-    required this.completed,
+    required this.trending,
+    required this.movies,
+    required this.recommendations,
   });
 
   final List<OngoingAnimeItem> ongoing;
-  final List<CompletedAnimeItem> completed;
-
-  factory HomeData.fromJson(Map<String, dynamic> json) {
-    final ongoingMap = readMap(json, 'ongoing');
-    final completedMap = readMap(json, 'completed');
-
-    final ongoingList = readList(ongoingMap, 'animeList')
-        .map((item) => OngoingAnimeItem.fromJson(asJsonMap(item)))
-        .where((item) => item.animeId.isNotEmpty)
-        .toList(growable: false);
-
-    final completedList = readList(completedMap, 'animeList')
-        .map((item) => CompletedAnimeItem.fromJson(asJsonMap(item)))
-        .where((item) => item.animeId.isNotEmpty)
-        .toList(growable: false);
-
-    return HomeData(
-      ongoing: ongoingList,
-      completed: completedList,
-    );
-  }
+  final List<CompletedAnimeItem> trending;
+  final List<CompletedAnimeItem> movies;
+  final List<CompletedAnimeItem> recommendations;
 }
 
-/// An ongoing anime card item from `/home` or `/ongoing-anime`.
+/// Series card from `/api/v1/series/ongoing`.
 class OngoingAnimeItem {
   const OngoingAnimeItem({
     required this.animeId,
@@ -55,21 +115,21 @@ class OngoingAnimeItem {
 
   factory OngoingAnimeItem.fromJson(Map<String, dynamic> json) {
     return OngoingAnimeItem(
-      animeId: readString(json, 'animeId', aliases: const <String>['slug']),
-      title: readString(json, 'title'),
-      poster: readString(json, 'poster'),
-      episodes: parseEpisodesCount(json['episodes']),
-      releaseDay: readNullableString(json, 'releaseDay'),
+      animeId: _slugFrom(json),
+      title: readString(json, 'judul', aliases: const <String>['title']),
+      poster: readString(json, 'cover', aliases: const <String>['poster']),
+      episodes: _episodeCountFrom(json),
+      releaseDay: null,
       latestReleaseDate: readNullableString(
         json,
-        'latestReleaseDate',
-        aliases: const <String>['lastReleaseDate'],
+        'last_up',
+        aliases: const <String>['latestReleaseDate', 'lastReleaseDate'],
       ),
     );
   }
 }
 
-/// A completed anime card item from `/home` or `/complete-anime`.
+/// Completed/trending/movie/recommendation card parsed from AnimeLovers lists.
 class CompletedAnimeItem {
   const CompletedAnimeItem({
     required this.animeId,
@@ -89,21 +149,24 @@ class CompletedAnimeItem {
 
   factory CompletedAnimeItem.fromJson(Map<String, dynamic> json) {
     return CompletedAnimeItem(
-      animeId: readString(json, 'animeId', aliases: const <String>['slug']),
-      title: readString(json, 'title'),
-      poster: readString(json, 'poster'),
-      episodes: parseEpisodesCount(json['episodes']),
+      animeId: _slugFrom(json),
+      title: readString(json, 'judul', aliases: const <String>['title']),
+      poster: readString(json, 'cover', aliases: const <String>['poster']),
+      episodes: _episodeCountFrom(json),
       score: readNullableString(json, 'score'),
       lastReleaseDate: readNullableString(
         json,
-        'lastReleaseDate',
-        aliases: const <String>['latestReleaseDate'],
-      ),
+        'last_up',
+        aliases: const <String>['latestReleaseDate', 'lastReleaseDate'],
+      ) ??
+          readNullableString(json, 'rilis') ??
+          formatAnimeVerseTimestamp(json['updated']),
     );
   }
 }
 
-/// Pagination metadata returned by paginated Otakudesu endpoints.
+/// Pagination metadata. AnimeLovers returns 10 items per page without a total,
+/// so [hasNextPage] is inferred from a full page being returned.
 class PaginationInfo {
   const PaginationInfo({
     required this.currentPage,
@@ -121,52 +184,23 @@ class PaginationInfo {
   final int? nextPage;
   final int? totalPages;
 
-  factory PaginationInfo.fromJson(
-    Map<String, dynamic>? json, {
-    int fallbackPage = 1,
+  factory PaginationInfo.fromPage(
+    int page,
+    int itemCount, {
+    int pageSize = 10,
   }) {
-    if (json == null || json.isEmpty) {
-      return PaginationInfo(
-        currentPage: fallbackPage,
-        hasPrevPage: fallbackPage > 1,
-        prevPage: fallbackPage > 1 ? fallbackPage - 1 : null,
-        hasNextPage: false,
-      );
-    }
-
-    final currentPage = readInt(
-      json,
-      'currentPage',
-      fallback: fallbackPage,
-    );
-    final totalPages = readNullableInt(
-      json,
-      'totalPages',
-      aliases: const <String>['lastPage'],
-    );
-    final hasPrev = readBool(
-      json,
-      'hasPrevPage',
-      fallback: currentPage > 1,
-    );
-    final hasNext = readBool(
-      json,
-      'hasNextPage',
-      fallback: totalPages != null && currentPage < totalPages,
-    );
-
+    final hasNext = itemCount >= pageSize;
     return PaginationInfo(
-      currentPage: currentPage,
-      hasPrevPage: hasPrev,
-      prevPage: readNullableInt(json, 'prevPage'),
+      currentPage: page,
+      hasPrevPage: page > 1,
+      prevPage: page > 1 ? page - 1 : null,
       hasNextPage: hasNext,
-      nextPage: readNullableInt(json, 'nextPage'),
-      totalPages: totalPages,
+      nextPage: hasNext ? page + 1 : null,
     );
   }
 }
 
-/// Generic paginated list wrapper for Otakudesu anime collections.
+/// Generic paginated list wrapper for AnimeLovers collections.
 class PaginatedAnimeResult<T> {
   const PaginatedAnimeResult({
     required this.items,
@@ -177,7 +211,7 @@ class PaginatedAnimeResult<T> {
   final PaginationInfo pagination;
 }
 
-/// Genre item returned by `/genre`, `/search`, `/anime/{id}`, and `/episode/{id}`.
+/// Genre chip (`genre` names are returned inline on series payloads).
 class GenreItem {
   const GenreItem({
     required this.genreId,
@@ -187,15 +221,33 @@ class GenreItem {
   final String genreId;
   final String title;
 
-  factory GenreItem.fromJson(Map<String, dynamic> json) {
+  factory GenreItem.fromName(String name) {
+    final title = name.trim();
     return GenreItem(
-      genreId: readString(json, 'genreId', aliases: const <String>['slug']),
-      title: readString(json, 'title'),
+      genreId: title.toLowerCase().replaceAll(RegExp(r'\s+'), '-'),
+      title: title,
+    );
+  }
+
+  factory GenreItem.fromJson(Map<String, dynamic> json) {
+    final title = readString(
+      json,
+      'title',
+      aliases: const <String>['name', 'judul'],
+    );
+    return GenreItem(
+      genreId: readString(
+        json,
+        'genreId',
+        aliases: const <String>['slug', 'id'],
+        fallback: title.toLowerCase().replaceAll(RegExp(r'\s+'), '-'),
+      ),
+      title: title,
     );
   }
 }
 
-/// Anime item returned by `/search/{keyword}` and `/genre/{genreId}`.
+/// Search / catalog / genre item parsed from `/api/v1/series` payloads.
 class SearchAnimeItem {
   const SearchAnimeItem({
     required this.animeId,
@@ -205,6 +257,8 @@ class SearchAnimeItem {
     this.score,
     this.episodes,
     this.genres = const <GenreItem>[],
+    this.type,
+    this.rilis,
   });
 
   final String animeId;
@@ -214,95 +268,76 @@ class SearchAnimeItem {
   final String? score;
   final String? episodes;
   final List<GenreItem> genres;
+  final String? type;
+  final String? rilis;
 
   factory SearchAnimeItem.fromJson(Map<String, dynamic> json) {
-    final genres = readList(json, 'genreList', aliases: const <String>['genres'])
-        .map((item) => GenreItem.fromJson(asJsonMap(item)))
-        .where((g) => g.title.isNotEmpty)
-        .toList(growable: false);
-
     return SearchAnimeItem(
-      animeId: readString(json, 'animeId', aliases: const <String>['slug']),
-      title: readString(json, 'title'),
-      poster: readString(json, 'poster'),
+      animeId: _slugFrom(json),
+      title: readString(json, 'judul', aliases: const <String>['title']),
+      poster: readString(json, 'cover', aliases: const <String>['poster']),
       status: readNullableString(json, 'status'),
       score: readNullableString(json, 'score'),
-      episodes: parseEpisodesCount(json['episodes']),
-      genres: genres,
+      episodes: _episodeCountFrom(json),
+      genres: _genresFrom(json),
+      type: readNullableString(json, 'type'),
+      rilis: readNullableString(json, 'rilis', aliases: const <String>['aired']),
     );
   }
 }
 
-/// Anime entry inside a weekly release schedule day (`/schedule`).
-class ScheduleAnimeItem {
-  const ScheduleAnimeItem({
-    required this.animeId,
-    required this.title,
-    required this.poster,
-  });
-
-  final String animeId;
-  final String title;
-  final String poster;
-
-  factory ScheduleAnimeItem.fromJson(Map<String, dynamic> json) {
-    return ScheduleAnimeItem(
-      animeId: readString(json, 'slug', aliases: const <String>['animeId']),
-      title: readString(json, 'title'),
-      poster: readString(json, 'poster'),
-    );
-  }
-}
-
-/// A single weekday schedule group from `/schedule`.
-class ScheduleDay {
-  const ScheduleDay({
-    required this.day,
-    required this.animeList,
-  });
-
-  final String day;
-  final List<ScheduleAnimeItem> animeList;
-
-  factory ScheduleDay.fromJson(Map<String, dynamic> json) {
-    final items = readList(
-      json,
-      'anime_list',
-      aliases: const <String>['animeList'],
-    )
-        .map((item) => ScheduleAnimeItem.fromJson(asJsonMap(item)))
-        .where((item) => item.animeId.isNotEmpty)
-        .toList(growable: false);
-
-    return ScheduleDay(
-      day: readString(json, 'day'),
-      animeList: items,
-    );
-  }
-}
-
-/// Episode reference item in anime detail or episode detail navigation.
+/// Episode reference in a series detail or player navigation.
 class EpisodeItem {
   const EpisodeItem({
     required this.episodeId,
     required this.title,
+    this.episodeUrl,
   });
 
+  /// Numeric episode ID used by `/api/v1/episodes/{id}` and the `/watch` route.
   final String episodeId;
+
+  /// Human readable title (e.g. `Episode 12 (End)`).
   final String title;
+
+  /// Episode slug (`al-{seriesId}-{n}`) used by `/api/v1/episodes/lookup`.
+  final String? episodeUrl;
 
   /// Compact display label formatted as `"Episode N"` when extractable.
   String get normalizedLabel => normalizeEpisodeLabel(title, episodeId);
 
-  factory EpisodeItem.fromJson(Map<String, dynamic> json) {
+  factory EpisodeItem.fromSeriesEpisode(
+    Map<String, dynamic> json, {
+    int fallbackIndex = 0,
+  }) {
+    final id = readInt(json, 'id');
+    final episodeText = readNullableString(json, 'episode') ??
+        readNullableString(json, 'indexEps') ??
+        (fallbackIndex + 1).toString();
     return EpisodeItem(
-      episodeId: readString(json, 'episodeId', aliases: const <String>['slug']),
-      title: readString(json, 'title'),
+      episodeId: id > 0 ? id.toString() : '',
+      title: episodeText.startsWith('Episode')
+          ? episodeText
+          : 'Episode $episodeText',
+      episodeUrl: readNullableString(json, 'url'),
+    );
+  }
+
+  /// Builds an [EpisodeItem] whose label is normalised (e.g. for prev/next).
+  factory EpisodeItem.fromLabel({
+    required String episodeId,
+    required String label,
+    String? episodeUrl,
+  }) {
+    return EpisodeItem(
+      episodeId: episodeId,
+      title: normalizeEpisodeLabel(label, episodeId),
+      episodeUrl: episodeUrl,
     );
   }
 }
 
-/// Recommended anime entry inside `AnimeDetail`.
+/// Related anime entry inside `AnimeDetail` (`related[]`).
 class RecommendedAnimeItem {
   const RecommendedAnimeItem({
     required this.animeId,
@@ -316,14 +351,14 @@ class RecommendedAnimeItem {
 
   factory RecommendedAnimeItem.fromJson(Map<String, dynamic> json) {
     return RecommendedAnimeItem(
-      animeId: readString(json, 'animeId', aliases: const <String>['slug']),
-      title: readString(json, 'title'),
-      poster: readString(json, 'poster'),
+      animeId: _slugFrom(json),
+      title: readString(json, 'judul', aliases: const <String>['title']),
+      poster: readString(json, 'cover', aliases: const <String>['poster']),
     );
   }
 }
 
-/// Full anime metadata, synopsis, episodes, and recommendations (`/anime/{id}`).
+/// Full series metadata, synopsis, episodes, and related titles.
 class AnimeDetail {
   const AnimeDetail({
     required this.animeId,
@@ -368,51 +403,59 @@ class AnimeDetail {
     Map<String, dynamic> json, {
     String fallbackAnimeId = '',
   }) {
-    final synopsisMap = readMap(json, 'synopsis');
-    final paragraphs = readParagraphs(synopsisMap);
+    final synopsis = readNullableString(json, 'sinopsis');
+    final episodeItems = <EpisodeItem>[];
+    final rawEpisodes = readList(json, 'episodes');
+    for (var i = 0; i < rawEpisodes.length; i++) {
+      final episode = EpisodeItem.fromSeriesEpisode(
+        asJsonMap(rawEpisodes[i]),
+        fallbackIndex: i,
+      );
+      if (episode.episodeId.isNotEmpty) episodeItems.add(episode);
+    }
 
-    final genres = readList(json, 'genreList', aliases: const <String>['genres'])
-        .map((item) => GenreItem.fromJson(asJsonMap(item)))
-        .where((g) => g.title.isNotEmpty)
-        .toList(growable: false);
-
-    final episodesList = readList(json, 'episodeList')
-        .map((item) => EpisodeItem.fromJson(asJsonMap(item)))
-        .where((ep) => ep.episodeId.isNotEmpty)
-        .toList(growable: false);
-
-    final recommended = readList(json, 'recommendedAnimeList')
+    final related = readList(
+      json,
+      'related',
+      aliases: const <String>['recommendedAnimeList'],
+    )
         .map((item) => RecommendedAnimeItem.fromJson(asJsonMap(item)))
         .where((rec) => rec.animeId.isNotEmpty)
         .toList(growable: false);
 
+    final totalEpisodes = _episodeCountFrom(json);
+
     return AnimeDetail(
-      animeId: readString(
+      animeId: _slugFrom(json).isEmpty
+          ? _cleanSlug(fallbackAnimeId)
+          : _slugFrom(json),
+      title: readString(json, 'judul', aliases: const <String>['title']),
+      poster: readString(json, 'cover', aliases: const <String>['poster']),
+      japanese: readNullableString(
         json,
-        'animeId',
-        aliases: const <String>['slug'],
-        fallback: fallbackAnimeId,
+        'titleAlt',
+        aliases: const <String>['japanese'],
       ),
-      title: readString(json, 'title'),
-      poster: readString(json, 'poster'),
-      japanese: readNullableString(json, 'japanese'),
       score: readNullableString(json, 'score'),
-      producers: readNullableString(json, 'producers'),
+      producers: readNullableString(json, 'studio'),
       type: readNullableString(json, 'type'),
       status: readNullableString(json, 'status'),
-      episodes: parseEpisodesCount(json['episodes']),
+      episodes: totalEpisodes,
       duration: readNullableString(json, 'duration'),
-      aired: readNullableString(json, 'aired'),
-      studios: readNullableString(json, 'studios'),
-      synopsisParagraphs: paragraphs,
-      genres: genres,
-      episodeList: episodesList,
-      recommendedAnimeList: recommended,
+      aired: readNullableString(json, 'rilis', aliases: const <String>['aired']),
+      studios: readNullableString(json, 'studio', aliases: const <String>['studios']),
+      synopsisParagraphs: synopsis == null ? const <String>[] : <String>[synopsis],
+      genres: _genresFrom(json),
+      episodeList: List<EpisodeItem>.unmodifiable(episodeItems),
+      recommendedAnimeList: related,
     );
   }
 }
 
-/// Individual streaming mirror server option inside a quality group.
+/// Individual streaming source inside a resolution group.
+///
+/// For AnimeLovers, [serverId] stores the direct MP4/download URL because the
+/// backend returns playable links immediately (no separate embed resolver).
 class ServerMirror {
   const ServerMirror({
     required this.title,
@@ -421,16 +464,9 @@ class ServerMirror {
 
   final String title;
   final String serverId;
-
-  factory ServerMirror.fromJson(Map<String, dynamic> json) {
-    return ServerMirror(
-      title: readString(json, 'title'),
-      serverId: readString(json, 'serverId'),
-    );
-  }
 }
 
-/// Resolution group (e.g. `360p`, `480p`, `720p`) of streaming mirrors.
+/// Resolution group (e.g. `480p`, `720p`) of streaming sources.
 class ServerQualityGroup {
   const ServerQualityGroup({
     required this.title,
@@ -439,18 +475,6 @@ class ServerQualityGroup {
 
   final String title;
   final List<ServerMirror> serverList;
-
-  factory ServerQualityGroup.fromJson(Map<String, dynamic> json) {
-    final mirrors = readList(json, 'serverList')
-        .map((item) => ServerMirror.fromJson(asJsonMap(item)))
-        .where((mirror) => mirror.serverId.isNotEmpty)
-        .toList(growable: false);
-
-    return ServerQualityGroup(
-      title: readString(json, 'title'),
-      serverList: mirrors,
-    );
-  }
 }
 
 /// External download mirror link.
@@ -462,16 +486,9 @@ class DownloadMirror {
 
   final String title;
   final String url;
-
-  factory DownloadMirror.fromJson(Map<String, dynamic> json) {
-    return DownloadMirror(
-      title: readString(json, 'title'),
-      url: readString(json, 'url'),
-    );
-  }
 }
 
-/// Download quality group (e.g. `Mp4_360p`, `Mp4_720p`) with mirror links.
+/// Download quality group (e.g. `720p`) with mirror links.
 class DownloadQualityGroup {
   const DownloadQualityGroup({
     required this.title,
@@ -482,22 +499,9 @@ class DownloadQualityGroup {
   final String title;
   final String? size;
   final List<DownloadMirror> urls;
-
-  factory DownloadQualityGroup.fromJson(Map<String, dynamic> json) {
-    final links = readUrls(json)
-        .map((item) => DownloadMirror.fromJson(asJsonMap(item)))
-        .where((link) => link.url.isNotEmpty)
-        .toList(growable: false);
-
-    return DownloadQualityGroup(
-      title: readString(json, 'title'),
-      size: readNullableString(json, 'size'),
-      urls: links,
-    );
-  }
 }
 
-/// Streaming episode details, mirrors, prev/next links, and downloads (`/episode/{id}`).
+/// Streaming episode details, resolution groups, prev/next links, downloads.
 class EpisodeDetail {
   const EpisodeDetail({
     required this.episodeId,
@@ -536,144 +540,182 @@ class EpisodeDetail {
   /// Compact display label formatted as `"Episode N"` when extractable.
   String get normalizedLabel => normalizeEpisodeLabel(title, episodeId);
 
-  factory EpisodeDetail.fromJson(
-    Map<String, dynamic> json, {
-    String fallbackEpisodeId = '',
+  /// Provider display name for the `provide` code returned by the API.
+  static String providerName(dynamic provide) {
+    switch (provide?.toString()) {
+      case '871':
+        return 'AnimeKita';
+      case '15':
+        return 'SJKT';
+      case '11':
+      case '99':
+        return 'Pixeldrain';
+      default:
+        return provide == null ? 'Server' : 'Server $provide';
+    }
+  }
+
+  /// Builds the player payload from `/api/v1/episodes/{id}` plus the parent
+  /// series detail (needed for `episodeList` and prev/next navigation).
+  factory EpisodeDetail.fromAnimeVerse({
+    required Map<String, dynamic> episodeJson,
+    required AnimeDetail series,
+    required List<EpisodeItem> episodeList,
+    required int currentIndex,
   }) {
-    final prevMap = readNullableMap(json, 'prevEpisode');
-    final nextMap = readNullableMap(json, 'nextEpisode');
+    final episodeId = readString(
+      episodeJson,
+      'id',
+      fallback: currentIndex >= 0 && currentIndex < episodeList.length
+          ? episodeList[currentIndex].episodeId
+          : '',
+    );
+    final episodeNumber = readNullableString(episodeJson, 'episode') ?? '';
+    final seriesTitle = readString(
+      episodeJson,
+      'title',
+      aliases: const <String>[],
+    );
+    final resolvedSeriesTitle =
+        series.title.isNotEmpty ? series.title : seriesTitle;
+    final label = episodeNumber.isEmpty
+        ? 'Episode'
+        : 'Episode $episodeNumber';
 
-    final prevEp = prevMap != null ? EpisodeItem.fromJson(prevMap) : null;
-    final nextEp = nextMap != null ? EpisodeItem.fromJson(nextMap) : null;
+    final serverQualities = <ServerQualityGroup>[];
+    final downloadQualities = <DownloadQualityGroup>[];
+    final candidates = <({String reso, int providerRank, int provider, String url})>[];
 
-    final serverMap = readMap(json, 'server');
-    final serverQualities = readQualities(serverMap)
-        .map((item) => ServerQualityGroup.fromJson(asJsonMap(item)))
-        .where((group) => group.serverList.isNotEmpty)
-        .toList(growable: false);
+    final streamGroups = readList(episodeJson, 'stream');
+    for (final groupRaw in streamGroups) {
+      final group = asJsonMap(groupRaw);
+      final reso = readString(group, 'reso');
+      final videos = readList(group, 'video_data');
+      final mirrors = <ServerMirror>[];
+      final downloads = <DownloadMirror>[];
+      for (final videoRaw in videos) {
+        final video = asJsonMap(videoRaw);
+        final url = readString(video, 'data');
+        if (url.isEmpty) continue;
+        final provide = video['provide'] ?? group['provide'];
+        final name = providerName(provide);
+        mirrors.add(
+          ServerMirror(title: name, serverId: _playbackUrl(url)),
+        );
+        downloads.add(DownloadMirror(title: name, url: url));
+        final providerCode = int.tryParse(provide?.toString() ?? '') ?? 0;
+        candidates.add((
+          reso: reso,
+          providerRank: _providerRank(providerCode),
+          provider: providerCode,
+          url: _playbackUrl(url),
+        ));
+      }
+      if (mirrors.isNotEmpty) {
+        serverQualities.add(
+          ServerQualityGroup(
+            title: reso.isEmpty ? 'Default' : reso,
+            serverList: List<ServerMirror>.unmodifiable(mirrors),
+          ),
+        );
+        downloadQualities.add(
+          DownloadQualityGroup(
+            title: reso.isEmpty ? 'Default' : reso,
+            urls: List<DownloadMirror>.unmodifiable(downloads),
+          ),
+        );
+      }
+    }
 
-    final downloadMap = readMap(json, 'downloadUrl');
-    final downloadQualities = readQualities(downloadMap)
-        .map((item) => DownloadQualityGroup.fromJson(asJsonMap(item)))
-        .where((group) => group.urls.isNotEmpty)
-        .toList(growable: false);
+    candidates.sort((a, b) {
+      final resoCompare =
+          _resolutionRank(a.reso).compareTo(_resolutionRank(b.reso));
+      if (resoCompare != 0) return resoCompare;
+      final providerCompare = a.providerRank.compareTo(b.providerRank);
+      if (providerCompare != 0) return providerCompare;
+      return a.provider.compareTo(b.provider);
+    });
 
-    final infoMap = readMap(json, 'info');
-    final genres = readList(infoMap, 'genreList', aliases: const <String>['genres'])
-        .map((item) => GenreItem.fromJson(asJsonMap(item)))
-        .where((g) => g.title.isNotEmpty)
-        .toList(growable: false);
+    final defaultUrl = candidates.isEmpty ? '' : candidates.first.url;
 
-    final episodeList = readList(infoMap, 'episodeList')
-        .map((item) => EpisodeItem.fromJson(asJsonMap(item)))
-        .where((ep) => ep.episodeId.isNotEmpty)
-        .toList(growable: false);
+    EpisodeItem? prev;
+    EpisodeItem? next;
+    if (currentIndex > 0 && currentIndex < episodeList.length) {
+      prev = episodeList[currentIndex - 1];
+    }
+    if (currentIndex >= 0 && currentIndex + 1 < episodeList.length) {
+      next = episodeList[currentIndex + 1];
+    }
+
+    final title = episodeNumber.isEmpty
+        ? (resolvedSeriesTitle.isEmpty ? label : resolvedSeriesTitle)
+        : (resolvedSeriesTitle.isEmpty
+            ? label
+            : '$resolvedSeriesTitle $label');
 
     return EpisodeDetail(
-      episodeId: readString(
-        json,
-        'episodeId',
-        fallback: fallbackEpisodeId,
-      ),
-      title: readString(json, 'title'),
-      animeId: readString(json, 'animeId'),
-      releaseTime: readNullableString(json, 'releaseTime'),
-      defaultStreamingUrl: readString(json, 'defaultStreamingUrl'),
-      hasPrevEpisode:
-          readBool(json, 'hasPrevEpisode') && (prevEp?.episodeId.isNotEmpty ?? false),
-      prevEpisode: (prevEp?.episodeId.isNotEmpty ?? false) ? prevEp : null,
-      hasNextEpisode:
-          readBool(json, 'hasNextEpisode') && (nextEp?.episodeId.isNotEmpty ?? false),
-      nextEpisode: (nextEp?.episodeId.isNotEmpty ?? false) ? nextEp : null,
-      serverQualities: serverQualities,
-      downloadQualities: downloadQualities,
-      duration: readNullableString(infoMap, 'duration'),
-      type: readNullableString(infoMap, 'type'),
-      genres: genres,
-      episodeList: episodeList,
+      episodeId: episodeId.isEmpty ? '$currentIndex' : episodeId,
+      title: title,
+      animeId: series.animeId,
+      releaseTime: formatAnimeVerseTimestamp(episodeJson['time_update']),
+      defaultStreamingUrl: defaultUrl,
+      hasPrevEpisode: prev != null,
+      prevEpisode: prev,
+      hasNextEpisode: next != null,
+      nextEpisode: next,
+      serverQualities: List<ServerQualityGroup>.unmodifiable(serverQualities),
+      downloadQualities: List<DownloadQualityGroup>.unmodifiable(downloadQualities),
+      duration: series.duration,
+      type: series.type,
+      genres: series.genres,
+      episodeList: List<EpisodeItem>.unmodifiable(episodeList),
     );
   }
-}
 
-/// Seasonal anime catalog item from AniList GraphQL API.
-class SeasonAnimeItem {
-  const SeasonAnimeItem({
-    required this.id,
-    required this.romajiTitle,
-    this.englishTitle,
-    required this.coverImage,
-    this.averageScore,
-    this.episodes,
-    this.format,
-  });
-
-  final int id;
-  final String romajiTitle;
-  final String? englishTitle;
-  final String coverImage;
-  final int? averageScore;
-  final String? episodes;
-  final String? format;
-
-  /// Preferred display title (Romaji fallback if English is unavailable).
-  String get displayTitle {
-    if (englishTitle != null && englishTitle!.isNotEmpty) {
-      return englishTitle!;
+  /// Pixeldrain `?download` memaksa unduhan; untuk pemutaran pakai URL inline.
+  static String _playbackUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null) return rawUrl;
+    final host = uri.host.toLowerCase();
+    if (host != 'pixeldrain.com' && !host.endsWith('.pixeldrain.com')) {
+      return rawUrl;
     }
-    return romajiTitle;
+    final params = Map<String, String>.from(uri.queryParameters)
+      ..remove('download');
+    if (params.isEmpty) {
+      final port = uri.hasPort ? ':${uri.port}' : '';
+      return '${uri.scheme}://${uri.host}$port${uri.path}';
+    }
+    return uri.replace(queryParameters: params).toString();
   }
 
-  /// Score converted from AniList 0-100 scale to 0.0-10.0 scale (e.g. `82 -> "8.2"`).
-  String? get formattedScore {
-    if (averageScore == null) return null;
-    return (averageScore! / 10).toStringAsFixed(1);
+  static int _providerRank(int provider) {
+    switch (provider) {
+      case 871:
+        return 0;
+      case 15:
+        return 1;
+      case 11:
+        return 2;
+      case 99:
+        return 3;
+      default:
+        return 4;
+    }
   }
 
-  factory SeasonAnimeItem.fromJson(Map<String, dynamic> json) {
-    final titleMap = readMap(json, 'title');
-    final coverMap = readMap(json, 'coverImage');
-
-    return SeasonAnimeItem(
-      id: readInt(json, 'id'),
-      romajiTitle: readString(titleMap, 'romaji'),
-      englishTitle: readNullableString(titleMap, 'english'),
-      coverImage: readString(coverMap, 'large', aliases: const <String>['medium']),
-      averageScore: readNullableInt(json, 'averageScore'),
-      episodes: parseEpisodesCount(json['episodes']),
-      format: readNullableString(json, 'format'),
-    );
-  }
-}
-
-/// Paginated seasonal catalog response from AniList GraphQL API.
-class SeasonPageResult {
-  const SeasonPageResult({
-    required this.items,
-    required this.currentPage,
-    required this.lastPage,
-    required this.hasNextPage,
-  });
-
-  final List<SeasonAnimeItem> items;
-  final int currentPage;
-  final int lastPage;
-  final bool hasNextPage;
-
-  factory SeasonPageResult.fromJson(
-    Map<String, dynamic> pageMap, {
-    int fallbackPage = 1,
-  }) {
-    final pageInfo = readMap(pageMap, 'pageInfo');
-    final mediaList = readList(pageMap, 'media')
-        .map((item) => SeasonAnimeItem.fromJson(asJsonMap(item)))
-        .where((item) => item.id > 0 && item.romajiTitle.isNotEmpty)
-        .toList(growable: false);
-
-    return SeasonPageResult(
-      items: mediaList,
-      currentPage: readInt(pageInfo, 'currentPage', fallback: fallbackPage),
-      lastPage: readInt(pageInfo, 'lastPage', fallback: fallbackPage),
-      hasNextPage: readBool(pageInfo, 'hasNextPage'),
-    );
+  static int _resolutionRank(String reso) {
+    switch (reso.toLowerCase()) {
+      case '720p':
+        return 0;
+      case '1080p':
+        return 1;
+      case '480p':
+        return 2;
+      case '360p':
+        return 3;
+      default:
+        return 4;
+    }
   }
 }

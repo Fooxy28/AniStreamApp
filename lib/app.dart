@@ -9,7 +9,6 @@ import 'features/home/anime_list_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/library/library_screen.dart';
 import 'features/player/player_screen.dart';
-import 'features/schedule/schedule_screen.dart';
 import 'features/search/search_screen.dart';
 import 'features/shell/main_shell_screen.dart';
 
@@ -45,8 +44,9 @@ GoRouter createAppRouter({String initialLocation = '/'}) {
           StatefulShellBranch(
             routes: [
               GoRoute(
-                path: '/schedule',
-                builder: (context, state) => const ScheduleScreen(),
+                path: '/movie',
+                builder: (context, state) =>
+                    const AnimeListScreen(category: AnimeListCategory.movie),
               ),
             ],
           ),
@@ -101,12 +101,26 @@ GoRouter createAppRouter({String initialLocation = '/'}) {
       GoRoute(
         parentNavigatorKey: rootNavigatorKey,
         path: '/ongoing',
-        builder: (context, state) => const AnimeListScreen(isOngoing: true),
+        builder: (context, state) =>
+            const AnimeListScreen(category: AnimeListCategory.ongoing),
       ),
       GoRoute(
         parentNavigatorKey: rootNavigatorKey,
         path: '/complete',
-        builder: (context, state) => const AnimeListScreen(isOngoing: false),
+        builder: (context, state) =>
+            const AnimeListScreen(category: AnimeListCategory.completed),
+      ),
+      GoRoute(
+        parentNavigatorKey: rootNavigatorKey,
+        path: '/trending',
+        builder: (context, state) =>
+            const AnimeListScreen(category: AnimeListCategory.trending),
+      ),
+      GoRoute(
+        parentNavigatorKey: rootNavigatorKey,
+        path: '/recommendation',
+        builder: (context, state) =>
+            const AnimeListScreen(category: AnimeListCategory.recommendation),
       ),
       GoRoute(
         parentNavigatorKey: rootNavigatorKey,

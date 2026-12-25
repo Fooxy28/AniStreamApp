@@ -46,9 +46,9 @@ class MainShellScreen extends StatelessWidget {
               label: 'Jelajah',
             ),
             NavigationDestination(
-              icon: Icon(Icons.calendar_today_outlined),
-              selectedIcon: Icon(Icons.calendar_today_rounded),
-              label: 'Jadwal',
+              icon: Icon(Icons.movie_outlined),
+              selectedIcon: Icon(Icons.movie_rounded),
+              label: 'Film',
             ),
             NavigationDestination(
               icon: Icon(Icons.bookmarks_outlined),

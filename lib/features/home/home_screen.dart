@@ -210,36 +210,61 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ),
             ),
           ),
-        const SliverToBoxAdapter(child: SizedBox(height: 24)),
+        const SliverToBoxAdapter(child: SizedBox(height: 8)),
+        ..._buildHorizontalSections(context, data),
+        const SliverToBoxAdapter(child: SizedBox(height: 28)),
+      ],
+    );
+  }
+
+  List<Widget> _buildHorizontalSections(
+    BuildContext context,
+    HomeData data,
+  ) {
+    final sections = <({String title, List<CompletedAnimeItem> items, String route})>[
+      (title: 'Trending', items: data.trending, route: '/trending'),
+      (title: 'Film Pilihan', items: data.movies, route: '/movie'),
+      (title: 'Rekomendasi', items: data.recommendations, route: '/recommendation'),
+    ];
+
+    final slivers = <Widget>[];
+    for (final section in sections) {
+      slivers.add(
         SliverToBoxAdapter(
           child: _SectionHeader(
-            title: 'Anime Tamat Pilihan',
+            title: section.title,
             actionLabel: 'Lihat Semua',
-            onAction: () => context.push('/complete'),
+            onAction: () => section.route == '/movie'
+                ? context.go('/movie')
+                : context.push(section.route),
           ),
         ),
-        if (data.completed.isEmpty)
-          const SliverToBoxAdapter(
+      );
+      if (section.items.isEmpty) {
+        slivers.add(
+          SliverToBoxAdapter(
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
               child: AppEmptyView(
-                title: 'Belum Ada Anime Tamat',
+                title: 'Belum Ada ${section.title}',
                 message: 'Tarik ke bawah untuk memuat ulang.',
                 icon: Icons.movie_filter_outlined,
               ),
             ),
-          )
-        else
+          ),
+        );
+      } else {
+        slivers.add(
           SliverToBoxAdapter(
             child: SizedBox(
               height: 124,
               child: ListView.separated(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 scrollDirection: Axis.horizontal,
-                itemCount: data.completed.length,
+                itemCount: section.items.length,
                 separatorBuilder: (context, index) => const SizedBox(width: 12),
                 itemBuilder: (context, index) {
-                  final item = data.completed[index];
+                  final item = section.items[index];
                   return _CompletedHighlightCard(
                     item: item,
                     onTap: () => context.push('/anime/${item.animeId}'),
@@ -248,9 +273,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ),
             ),
           ),
-        const SliverToBoxAdapter(child: SizedBox(height: 28)),
-      ],
-    );
+        );
+      }
+      slivers.add(const SliverToBoxAdapter(child: SizedBox(height: 4)));
+    }
+    return slivers;
   }
 }
 

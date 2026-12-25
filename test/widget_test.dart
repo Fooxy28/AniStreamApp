@@ -1,11 +1,10 @@
 import 'package:anistream_app/app.dart';
-import 'package:anistream_app/core/network/dio_client.dart';
+import 'package:anistream_app/core/network/animeverse_client.dart';
 import 'package:anistream_app/core/network/memory_ttl_cache.dart';
 import 'package:anistream_app/core/storage/local_library_store.dart';
 import 'package:anistream_app/data/models/anime_models.dart';
 import 'package:anistream_app/data/providers/app_providers.dart';
 import 'package:anistream_app/data/repositories/anime_repository.dart';
-import 'package:anistream_app/data/repositories/season_repository.dart';
 import 'package:anistream_app/features/player/player_screen.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,7 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _FakeAnimeRepository extends AnimeRepository {
   _FakeAnimeRepository()
       : super(
-          dioClient: DioClient(),
+          client: AnimeVerseClient(store: InMemorySessionStore()),
           cache: MemoryTtlCache(),
         );
 
@@ -28,18 +27,32 @@ class _FakeAnimeRepository extends AnimeRepository {
           title: 'Sousou no Frieren',
           poster: '',
           episodes: '28',
-          releaseDay: 'Jumat',
-          latestReleaseDate: '22 Mar',
+          latestReleaseDate: 'Baru di Upload',
         ),
       ],
-      completed: [
+      trending: [
         CompletedAnimeItem(
-          animeId: 'fmab-sub-indo',
-          title: 'Fullmetal Alchemist: Brotherhood',
+          animeId: 'black-clover',
+          title: 'Black Clover',
           poster: '',
-          episodes: '64',
-          score: '9.10',
-          lastReleaseDate: '04 Jul',
+          episodes: '170',
+          score: '8.14',
+        ),
+      ],
+      movies: [
+        CompletedAnimeItem(
+          animeId: 'kizumonogatari-i',
+          title: 'Kizumonogatari I',
+          poster: '',
+        ),
+      ],
+      recommendations: [
+        CompletedAnimeItem(
+          animeId: 'wotaku',
+          title: 'Wotaku ni Koi wa Muzukashii',
+          poster: '',
+          episodes: '11',
+          score: '8.00',
         ),
       ],
     );
@@ -54,54 +67,32 @@ class _FakeAnimeRepository extends AnimeRepository {
   }
 
   @override
-  Future<List<ScheduleDay>> getSchedule({bool forceRefresh = false}) async {
-    const sampleItem = ScheduleAnimeItem(
-      animeId: 'solo-leveling-sub-indo',
-      title: 'Solo Leveling',
-      poster: '',
-    );
-    return const [
-      ScheduleDay(day: 'Senin', animeList: [sampleItem]),
-      ScheduleDay(day: 'Selasa', animeList: [sampleItem]),
-      ScheduleDay(day: 'Rabu', animeList: [sampleItem]),
-      ScheduleDay(day: 'Kamis', animeList: [sampleItem]),
-      ScheduleDay(day: 'Jumat', animeList: [sampleItem]),
-      ScheduleDay(day: 'Sabtu', animeList: [sampleItem]),
-      ScheduleDay(day: 'Minggu', animeList: [sampleItem]),
-    ];
-  }
-}
-
-class _FakeSeasonRepository extends SeasonRepository {
-  _FakeSeasonRepository()
-      : super(
-          dioClient: DioClient(),
-          cache: MemoryTtlCache(),
-        );
-
-  @override
-  Future<SeasonPageResult> getSeasonAnime({
-    required String season,
-    required int year,
+  Future<PaginatedAnimeResult<SearchAnimeItem>> getCatalogList(
+    String category, {
     int page = 1,
-    String sort = 'POPULARITY_DESC',
     bool forceRefresh = false,
   }) async {
-    return const SeasonPageResult(
-      items: [
-        SeasonAnimeItem(
-          id: 1,
-          romajiTitle: 'Dandadan',
-          englishTitle: 'DAN DA DAN',
-          coverImage: '',
-          averageScore: 86,
-          episodes: '12',
-          format: 'TV',
-        ),
-      ],
-      currentPage: 1,
-      lastPage: 1,
-      hasNextPage: false,
+    final item = category == 'movie'
+        ? const SearchAnimeItem(
+            animeId: 'kimi-no-na-wa',
+            title: 'Kimi no Na wa',
+            poster: '',
+            status: 'Completed',
+            score: '8.80',
+            type: 'Movie',
+          )
+        : const SearchAnimeItem(
+            animeId: 'dandadan',
+            title: 'DAN DA DAN',
+            poster: '',
+            status: 'Ongoing',
+            score: '8.60',
+            type: 'TV',
+            genres: [GenreItem(genreId: 'action', title: 'Action')],
+          );
+    return PaginatedAnimeResult<SearchAnimeItem>(
+      items: [item],
+      pagination: PaginationInfo.fromPage(page, 1),
     );
   }
 }
@@ -121,7 +112,6 @@ void main() {
           overrides: [
             sharedPreferencesProvider.overrideWithValue(prefs),
             animeRepositoryProvider.overrideWithValue(_FakeAnimeRepository()),
-            seasonRepositoryProvider.overrideWithValue(_FakeSeasonRepository()),
           ],
           child: const AniStreamApp(),
         ),
@@ -133,21 +123,20 @@ void main() {
       expect(find.text('Sousou no Frieren'), findsOneWidget);
       expect(find.text('Beranda'), findsOneWidget);
       expect(find.text('Jelajah'), findsOneWidget);
-      expect(find.text('Jadwal'), findsOneWidget);
+      expect(find.text('Film'), findsOneWidget);
       expect(find.text('Pustaka'), findsOneWidget);
 
-      // Tab 1: Jelajah
+      // Tab 1: Jelajah (Katalog default = Trending)
       await tester.tap(find.text('Jelajah'));
       await tester.pumpAndSettle();
-      expect(find.text('Musim'), findsOneWidget);
+      expect(find.text('Katalog'), findsOneWidget);
       expect(find.text('Genre'), findsOneWidget);
       expect(find.text('DAN DA DAN'), findsOneWidget);
 
-      // Tab 2: Jadwal
-      await tester.tap(find.text('Jadwal'));
+      // Tab 2: Film
+      await tester.tap(find.text('Film').first);
       await tester.pumpAndSettle();
-      expect(find.text('Jadwal Rilis'), findsOneWidget);
-      expect(find.text('Solo Leveling'), findsOneWidget);
+      expect(find.text('Kimi no Na wa'), findsOneWidget);
 
       // Tab 3: Pustaka
       await tester.tap(find.text('Pustaka'));
@@ -191,7 +180,6 @@ void main() {
           overrides: [
             sharedPreferencesProvider.overrideWithValue(prefs),
             animeRepositoryProvider.overrideWithValue(_FakeAnimeRepository()),
-            seasonRepositoryProvider.overrideWithValue(_FakeSeasonRepository()),
           ],
           child: AniStreamApp(router: router),
         ),

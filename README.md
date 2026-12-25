@@ -4,17 +4,18 @@
 
 ## Fitur Utama
 
-- **Beranda**: Rekomendasi anime *ongoing*, rilisan terbaru, dan anime populer langsung dari tampilan utama.
-- **Jelajah Musim & Genre**: Filter katalog anime berdasarkan musim tayang (*season*) dan kategori genre.
-- **Jadwal Rilis**: Daftar jadwal tayang harian anime yang sedang berjalan.
-- **Pencarian Cerdas**: Pencarian cepat yang otomatis menyaring hasil `[batch]` agar lebih rapi dan relevan.
-- **Detail Anime**: Sinopsis lengkap, informasi status, skor, genre, serta daftar episode yang mudah dinavigasi.
+- **Beranda**: Section *Sedang Tayang*, *Trending*, *Film Pilihan*, dan *Rekomendasi* dari backend AnimeLovers V3.
+- **Jelajah Katalog & Genre**: Kategori ongoing, trending, film, dan rekomendasi dengan paginasi, plus daftar genre yang diagregasi dari API.
+- **Tab Film**: Katalog film anime dengan paginasi.
+- **Pencarian Cerdas**: Pencarian cepat dengan paginasi (10 hasil per halaman).
+- **Detail Anime**: Sinopsis lengkap, informasi status, skor, genre, daftar episode, dan rekomendasi serupa.
 - **Pemutar Video WebView**:
   - *Auto-fullscreen landscape* saat menonton.
-  - Pemblokir popup dan redirect otomatis untuk mencegah iklan mengganggu.
-  - Pilihan server & resolusi (**360p**, **480p**, **720p**).
+  - Pemutar video langsung (MP4) dari jaringan streaming AnimeLovers.
+  - Pilihan resolusi dan mirror server (AnimeKita, Pixeldrain, SJKT).
   - Tautan **Download** langsung per episode.
 - **Pustaka Offline**: Simpan **Daftar Tonton (Watchlist)** dan lacak **Riwayat Tonton (History)** secara lokal di perangkat tanpa perlu akun.
+- **API Terenkripsi**: Handshake X25519 + HKDF-SHA256 + AES-256-CBC (`Salted__`) ke `https://api.animeverse.id`. Tidak ada lagi ketergantungan pada API publik Otakudesu/AniList.
 
 ## Unduh & Instalasi
 

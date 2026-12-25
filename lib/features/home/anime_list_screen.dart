@@ -9,15 +9,17 @@ import '../../core/widgets/state_views.dart';
 import '../../data/models/anime_models.dart';
 import '../../data/providers/app_providers.dart';
 
-/// Paginated full catalog screen for either Ongoing (`/ongoing-anime`) or
-/// Completed (`/complete-anime`) anime.
+/// Catalog sections backed by AnimeLovers `/api/v1/series/...` endpoints.
+enum AnimeListCategory { ongoing, completed, trending, movie, recommendation }
+
+/// Paginated full catalog screen for one [AnimeListCategory].
 class AnimeListScreen extends ConsumerStatefulWidget {
   const AnimeListScreen({
     super.key,
-    required this.isOngoing,
+    required this.category,
   });
 
-  final bool isOngoing;
+  final AnimeListCategory category;
 
   @override
   ConsumerState<AnimeListScreen> createState() => _AnimeListScreenState();
@@ -83,24 +85,37 @@ class _AnimeListScreenState extends ConsumerState<AnimeListScreen> {
       final List<_AnimeCardEntry> mapped;
       final PaginationInfo pagination;
 
-      if (widget.isOngoing) {
-        final result = await repo.getOngoingAnime(
-          page: page,
-          forceRefresh: forceRefresh,
-        );
-        pagination = result.pagination;
-        mapped = result.items
-            .map((item) => _AnimeCardEntry.fromOngoing(item))
-            .toList(growable: false);
-      } else {
-        final result = await repo.getCompleteAnime(
-          page: page,
-          forceRefresh: forceRefresh,
-        );
-        pagination = result.pagination;
-        mapped = result.items
-            .map((item) => _AnimeCardEntry.fromCompleted(item))
-            .toList(growable: false);
+      switch (widget.category) {
+        case AnimeListCategory.ongoing:
+          final result = await repo.getOngoingAnime(
+            page: page,
+            forceRefresh: forceRefresh,
+          );
+          pagination = result.pagination;
+          mapped = result.items
+              .map(_AnimeCardEntry.fromOngoing)
+              .toList(growable: false);
+        case AnimeListCategory.completed:
+          final result = await repo.getCompleteAnime(
+            page: page,
+            forceRefresh: forceRefresh,
+          );
+          pagination = result.pagination;
+          mapped = result.items
+              .map(_AnimeCardEntry.fromCompleted)
+              .toList(growable: false);
+        case AnimeListCategory.trending:
+        case AnimeListCategory.movie:
+        case AnimeListCategory.recommendation:
+          final result = await repo.getCatalogList(
+            widget.category.name,
+            page: page,
+            forceRefresh: forceRefresh,
+          );
+          pagination = result.pagination;
+          mapped = result.items
+              .map(_AnimeCardEntry.fromSearch)
+              .toList(growable: false);
       }
 
       if (!mounted) return;
@@ -152,13 +167,28 @@ class _AnimeListScreenState extends ConsumerState<AnimeListScreen> {
     return 2;
   }
 
+  String get _title {
+    switch (widget.category) {
+      case AnimeListCategory.ongoing:
+        return 'Sedang Tayang';
+      case AnimeListCategory.completed:
+        return 'Anime Tamat';
+      case AnimeListCategory.trending:
+        return 'Trending';
+      case AnimeListCategory.movie:
+        return 'Film';
+      case AnimeListCategory.recommendation:
+        return 'Rekomendasi';
+    }
+  }
+
+  bool get _accentTopLeftBadge => widget.category == AnimeListCategory.ongoing;
+
   @override
   Widget build(BuildContext context) {
-    final title = widget.isOngoing ? 'Sedang Tayang' : 'Anime Tamat';
-
     return Scaffold(
       appBar: AppBar(
-        title: Text(title),
+        title: Text(_title),
         actions: [
           IconButton(
             tooltip: 'Cari anime',
@@ -203,8 +233,8 @@ class _AnimeListScreenState extends ConsumerState<AnimeListScreen> {
         children: [
           SizedBox(
             height: MediaQuery.sizeOf(context).height * 0.65,
-            child: const AppEmptyView(
-              title: 'Daftar Anime Kosong',
+            child: AppEmptyView(
+              title: 'Daftar $_title Kosong',
               message: 'Tarik ke bawah untuk memuat ulang.',
               icon: Icons.movie_outlined,
             ),
@@ -229,7 +259,9 @@ class _AnimeListScreenState extends ConsumerState<AnimeListScreen> {
                   title: item.title,
                   posterUrl: item.poster,
                   topLeftBadge: item.topLeftBadge,
-                  topLeftBadgeAccent: widget.isOngoing,
+                  topLeftBadgeAccent: _accentTopLeftBadge ||
+                      (item.topLeftBadge?.toLowerCase().contains('ongoing') ??
+                          false),
                   topRightBadge: item.topRightBadge,
                   subtitle: item.subtitle,
                   onTap: () => context.push('/anime/${item.animeId}'),
@@ -305,6 +337,22 @@ class _AnimeCardEntry {
       topRightBadge:
           (item.score != null && item.score!.isNotEmpty) ? '★ ${item.score}' : null,
       subtitle: item.lastReleaseDate,
+    );
+  }
+
+  factory _AnimeCardEntry.fromSearch(SearchAnimeItem item) {
+    final subtitleParts = <String>[
+      if (item.type != null && item.type!.isNotEmpty) item.type!,
+      if (item.genres.isNotEmpty) item.genres.first.title,
+    ];
+    return _AnimeCardEntry(
+      animeId: item.animeId,
+      title: item.title,
+      poster: item.poster,
+      topLeftBadge: item.status,
+      topRightBadge:
+          (item.score != null && item.score!.isNotEmpty) ? '★ ${item.score}' : null,
+      subtitle: subtitleParts.join(' • '),
     );
   }
 }

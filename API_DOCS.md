@@ -1,337 +1,333 @@
-# Dokumentasi API AniStream (Untuk Aplikasi Android)
+# API Documentation — AnimeLovers V3 (`api.animeverse.id`)
 
-Dokumen ini merangkum seluruh API yang digunakan oleh **AniStream** agar mudah diimplementasikan kembali pada versi aplikasi Android (Kotlin/Jetpack Compose, Java, maupun Flutter/React Native).
+Dokumen ini menggantikan dokumentasi API publik lama. Mulai versi ini AniStreamApp
+mengambil seluruh data katalog, detail, pencarian, dan URL streaming dari backend
+AnimeLovers V3 (`com.aniverseid.animelovers` 1.3.6) dengan transport terenkripsi.
+
+- **Base URL**: `https://api.animeverse.id`
+- **Prefix router**: `/api/v1`
+- **User-Agent**: `AnimeLovers/1.3.6`
+- **Implementasi klien**: `lib/core/network/animeverse_client.dart`
+- **Kripto**: `lib/core/network/animeverse_crypto.dart`
+- **Repository**: `lib/data/repositories/anime_repository.dart`
 
 ---
 
-## 1. Ringkasan Base URL
+## 1. Transport Encryption
 
-| Kebutuhan | Base URL | Protokol & Auth |
+Semua body JSON request/response (kecuali router 404 polos) dibungkus format
+OpenSSL `Salted__` lalu base64:
+
+```
+body = base64("Salted__" || salt8 || AES-256-CBC-PKCS7(plaintext))
+```
+
+Kunci dan IV diturunkan dengan **EVP_BytesToKey MD5**:
+
+```
+D1 = MD5(passphrase || salt)
+D2 = MD5(D1 || passphrase || salt)
+D3 = MD5(D2 || passphrase || salt)
+key = D1 || D2        (32 byte, AES-256)
+iv  = D3              (16 byte, CBC)
+```
+
+### Header
+
+| Header | Nilai | Dipakai saat |
 |---|---|---|
-| **Katalog, Pencarian, Detail, & Streaming (Otakudesu)** | `https://www.sankavollerei.web.id/anime` | REST (GET), tanpa API key |
-| **Filter Musim / Season Catalog (AniList)** | `https://graphql.anilist.co` | GraphQL (POST), tanpa API key |
-
-### Catatan Penting untuk Implementasi Android
-1. **Rate Limit**: API `sankavollerei.web.id` memiliki batas sekitar **30 request/menit** per IP. Terapkan cache lokal (minimal 5 menit untuk Home/Search/Detail/Episode, 10 menit untuk AniList Season) di OkHttp/Retrofit atau in-memory repository, dan tangani HTTP `429` dengan pesan ramah.
-2. **Header Request**: Selalu kirim `Accept: application/json` dan `User-Agent` standar (jangan mengakses halaman root HTML `/anime/` dari kode).
-3. **Memuat Gambar Poster (Coil / Glide / Image.network)**: Jangan mengirim header `Referer` ke domain `otakudesu.blog` agar tidak terblokir hotlink check.
-4. **Pemutar Video (`WebView`)**:
-   - Semua tautan streaming (`defaultStreamingUrl` dan hasil `/server/{serverId}`) adalah URL halaman embed (`iframe`).
-   - Di Android `WebView`, aktifkan `settings.javaScriptEnabled = true`, `settings.domStorageEnabled = true`, `settings.mediaPlaybackRequiresUserGesture = false`, dan pasang `WebChromeClient` (`onShowCustomView` / `onHideCustomView`) agar tombol **Fullscreen** berfungsi.
-   - Simpan riwayat tontonan (`WatchHistory`) dan daftar tonton (`Bookmark`) secara lokal memakai **Room / DataStore / SharedPreferences / Hive**.
+| `X-Enc-Ver` | `2` | handshake |
+| `X-Enc-Ver` | `3` | semua request sesi |
+| `X-Enc-Session` | `<session_id>` | semua request sesi |
+| `Content-Type` | `text/plain` | request ber-body (handshake/POST) |
+| `Accept` | `application/json` | semua request |
 
 ---
 
-## 2. Endpoint Otakudesu REST API
+## 2. Handshake & Sesi
 
-Base URL: `https://www.sankavollerei.web.id/anime`
+### 2.1 Request handshake
 
-Semua respons Otakudesu dibungkus dalam envelope standar:
-```json
-{
-  "status": "success",
-  "creator": "Sanka Vollerei",
-  "statusCode": 200,
-  "statusMessage": "OK",
-  "message": "",
-  "ok": true,
-  "data": { "...": "..." },
-  "pagination": null
-}
+```http
+POST /api/v1/auth/handshake
+X-Enc-Ver: 2
+Content-Type: text/plain
+User-Agent: AnimeLovers/1.3.6
+
+<base64(AES-Salted(JSON, STATIC_KEY))>
 ```
 
----
+Plaintext:
 
-### 2.1 Beranda (Sedang Tayang & Tamat)
-- **Endpoint**: `GET /home`
-- **Fungsi**: Mengambil daftar anime `ongoing` dan `completed` untuk halaman Beranda.
+```json
+{"client_public_key":"<base64 raw X25519 public key 32 byte>"}
+```
 
-**Contoh Response (`data`)**:
+`STATIC_KEY` (64 karakter, embedded di `libapp.so`):
+
+```
+TIR9cVnmr1rxOqtGIztdGy2UX704PbZ2EHoJAhyeojolU3IZxZ4YEaPQcawSXvLq
+```
+
+### 2.2 Response handshake
+
+Didekripsi dengan `STATIC_KEY` yang sama:
+
 ```json
 {
-  "ongoing": {
-    "animeList": [
-      {
-        "title": "Hyouken no Majutsushi ga Sekai wo Suberu Season 2",
-        "poster": "https://otakudesu.blog/wp-content/uploads/2026/10/159644.jpg",
-        "episodes": 10,
-        "releaseDay": "Jumat",
-        "latestReleaseDate": "11 Des",
-        "animeId": "hyouken-suberu-s2-sub-indo"
-      }
-    ]
+  "success": true,
+  "message": "Handshake berhasil",
+  "data": {
+    "session_id": "BKjwjmkPTrTbJIYHkjso0nXpb2ShuBNb",
+    "server_public_key": "0yDBNO3DQ3pDnDxuQO5vp4SdOVeHLtOJCpCsDBCUe14=",
+    "expires_in": 86400,
+    "expires_at": 1798300749,
+    "version": 3
   },
-  "completed": {
-    "animeList": [
-      {
-        "title": "Yomi no Tsugai",
-        "poster": "https://otakudesu.blog/wp-content/uploads/2026/12/Yomi-no-Tsugai-Sub-Indo.jpg",
-        "episodes": 24,
-        "score": "7.80",
-        "lastReleaseDate": "04 Des",
-        "animeId": "yomi-tsugai-sub-indo"
-      }
-    ]
-  }
+  "timestamp": 1798214349
 }
 ```
-> **Catatan tipe data (Android/Kotlin)**: Field `episodes` dapat berupa `Int`, `String`, atau `null`. Parse secara aman sebagai `String?` atau custom serializer.
+
+### 2.3 Derivasi passphrase sesi
+
+```
+shared   = X25519(client_private, server_public_key_raw)
+sess_key = HKDF-SHA256(
+             ikm  = shared,
+             salt = client_public_key_raw || server_public_key_raw,  // 64 byte
+             info = "anilovers-enc-session-v3",
+             L    = 32)
+passphrase = base64(sess_key)
+```
+
+- Sesi berlaku 86.400 detik (`expires_in`).
+- `HTTP 428` dengan `error.code == "ENC_SESSION_REQUIRED"` berarti sesi tidak
+  valid/kedaluwarsa → ulangi handshake satu kali lalu retry request.
+- Klien menyimpan state sesi (`private_key`, `public_key`, `session_id`,
+  `server_public_key`, `passphrase`, `expires_at`) di `SharedPreferences`
+  dengan key `animeverse_enc_session_v3`.
 
 ---
 
-### 2.2 Pencarian Anime
-- **Endpoint**: `GET /search/{keyword}`
-- **Contoh**: `GET /search/one%20piece`
-- **Fungsi**: Mencari seri anime (sudah murni seri/movie, tanpa episode satuan).
+## 3. Endpoint
 
-**Contoh Response (`data`)**:
+Semua endpoint data memakai `X-Enc-Ver: 3` + `X-Enc-Session`. Envelope respons:
+
+```json
+{"success": true, "message": "...", "data": ..., "timestamp": 1798215390}
+```
+
+| Method | Path | Query | Fungsi |
+|---|---|---|---|
+| GET | `/api/v1/series/ongoing` | `page` | Daftar series ongoing |
+| GET | `/api/v1/series/trending` | `page` | Daftar trending |
+| GET | `/api/v1/series/movie` | `page` | Daftar film |
+| GET | `/api/v1/series/recommendation` | `page` | Rekomendasi |
+| GET | `/api/v1/series` | `search`, `page` | Pencarian |
+| GET | `/api/v1/series` | `status`, `type`, `genre`, `sort`, `page` | Filter katalog |
+| GET | `/api/v1/series/{slug}` | — | Detail series + seluruh episode + related |
+| GET | `/api/v1/episodes/lookup` | `url=<episode_url>` | Metadata episode berdasarkan slug |
+| GET | `/api/v1/episodes/{id}` | — | Detail episode + **URL streaming** |
+| GET | `/api/v1/episodes/{id}/skip-times` | — | Data skip opening (`op`) |
+
+Catatan filter:
+
+- `search=<kata>` (bukan `q`/`query`) untuk pencarian.
+- `genre=<Nama Genre>` (mis. `Slice of Life`), `status=Completed|Ongoing`,
+  `type=Movie|TV`, `sort=asc|desc`.
+- `page` dimulai dari 1; tiap halaman berisi 10 item (trending dapat
+  mengembalikan 20 item).
+- `slug` series adalah field `url` pada payload (kadang berakhiran `/` —
+  klien menormalkannya dengan membuang slash di akhir).
+
+### 3.1 Bentuk item daftar
+
+`/series/ongoing` dan `/series/movie` (ringkas):
+
 ```json
 {
-  "animeList": [
+  "id": 154284,
+  "url": "hyouken-suberu-s2-sub-indo",
+  "judul": "Hyouken no Majutsushi ga Sekai wo Suberu Season 2",
+  "cover": "https://...jpg",
+  "image_loading": "https://...png",
+  "last_ch": "Ep 12",
+  "last_up": "Baru di Upload"
+}
+```
+
+`/series/trending`, `/series/recommendation`, `/series?search=...`, `/series?genre=...`
+(penuh):
+
+```json
+{
+  "id": 153308,
+  "url": "black-clover",
+  "judul": "Black Clover",
+  "cover": "https://...jpg",
+  "score": "8.14",
+  "type": "TV",
+  "status": "Completed",
+  "rilis": "03 Oktober 2017",
+  "studio": "Studio Pierrot",
+  "sinopsis": "...",
+  "genre": ["Action", "Fantasy"],
+  "total_episode": 170,
+  "titleAlt": "...",
+  "relations": [{"id": 86123, "relationType": "ADAPTATION"}],
+  "related": [
     {
-      "title": "One Piece Subtitle Indonesia",
-      "poster": "https://otakudesu.blog/wp-content/uploads/2021/05/One-Piece-Sub-Indo.jpg",
+      "id": 154261,
+      "url": "blk-clver-s2-sub-indo",
+      "judul": "Black Clover Season 2",
+      "cover": "https://...jpg",
+      "type": "TV",
       "status": "Ongoing",
-      "score": "8.54",
-      "animeId": "1piece-sub-indo",
-      "genreList": [
-        { "title": "Action", "genreId": "action" },
-        { "title": "Adventure", "genreId": "adventure" }
+      "relation": "SEQUEL"
+    }
+  ]
+}
+```
+
+### 3.2 Detail series — `GET /api/v1/series/{slug}`
+
+Field utama: `id, url, judul, cover, titleAlt, score, type, status, rilis,
+studio, sinopsis, genre[], total_episode, related[], relations[], episodes[]`.
+
+`episodes[]` berisi seluruh episode (urut naik):
+
+```json
+{
+  "id": 148630,
+  "series_id": 153308,
+  "episode": "1",
+  "indexEps": 1,
+  "url": "al-153308-1",
+  "time": 0,
+  "time_update": "1791482415",
+  "thumbnail": "https://...jpg",
+  "title": null,
+  "views": 27548
+}
+```
+
+### 3.3 Detail episode + streaming — `GET /api/v1/episodes/{id}`
+
+```json
+{
+  "id": 148630,
+  "views": 27550,
+  "series_id": 153308,
+  "episode": "1",
+  "url": "al-153308-1",
+  "reso": ["480p", "720p"],
+  "reso_label": [
+    {"reso": "480p", "label": "480p", "size": null, "size_label": "Unknown Size"},
+    {"reso": "720p", "label": "720p", "size": null, "size_label": "Unknown Size"}
+  ],
+  "stream": [
+    {
+      "reso": "480p",
+      "video_data": [
+        {"provide": 871, "reso": "480p", "size": null,
+         "data": "https://storage.animekita.org/ro/bf62-1775380055227.mp4"},
+        {"provide": 99, "reso": "480p", "size": null,
+         "data": "https://pixeldrain.com/api/file/dnexkgqU?download"}
+      ]
+    },
+    {
+      "reso": "720p",
+      "video_data": [
+        {"provide": 871, "reso": "720p", "size": null,
+         "data": "https://storage.animekita.org/ro/1ec5-1775377950732.mp4"},
+        {"provide": 99, "reso": "720p", "size": null,
+         "data": "https://pixeldrain.com/api/file/w6H7vqwx?download"}
       ]
     }
-  ]
-}
-```
-> **Filter opsional yang disarankan**: Abaikan item jika `title` mengandung `[batch]` atau `animeId` mengandung `-batch`.
-
----
-
-### 2.3 Detail Anime & Daftar Episode
-- **Endpoint**: `GET /anime/{animeId}`
-- **Contoh**: `GET /anime/hyouken-suberu-s2-sub-indo`
-- **Fungsi**: Mengambil informasi lengkap anime, sinopsis, genre, daftar episode, dan rekomendasi serupa.
-
-**Contoh Response (`data`)**:
-```json
-{
-  "title": "Hyouken no Majutsushi ga Sekai wo Suberu Season 2",
-  "poster": "https://otakudesu.blog/wp-content/uploads/2026/10/159644.jpg",
-  "japanese": "冰剣の魔術師が世界を統べるII",
-  "score": "6.81",
-  "producers": "Nichion, Bit grooove promotion",
-  "type": "TV",
-  "status": "Ongoing",
-  "episodes": null,
-  "duration": "24 Menit",
-  "aired": "Okt 09, 2026",
-  "studios": "Zero-G",
-  "batch": null,
-  "synopsis": {
-    "paragraphs": ["Paragraf sinopsis 1...", "Paragraf sinopsis 2..."]
-  },
-  "genreList": [
-    { "title": "Action", "genreId": "action" }
   ],
-  "episodeList": [
-    {
-      "title": "Hyouken no Majutsushi ga Sekai wo Suberu Season 2 Episode 10 Subtitle Indonesia",
-      "episodeId": "hnmgsws-s2-episode-10-sub-indo"
-    }
-  ],
-  "recommendedAnimeList": [
-    {
-      "title": "Judul Rekomendasi",
-      "poster": "https://...",
-      "animeId": "slug-rekomendasi"
-    }
-  ]
-}
-```
-> **Tips UI Daftar Episode**:
-> - Urutan bawaan `episodeList` dari API adalah **terbaru ke terlama** (Episode terakhir di indeks `0`, Episode 1 di indeks terakhir).
-> - Untuk menampilkan label ringkas `"Episode N"` saja, ekstrak angka dengan regex `/(?:episode|eps?)\s*([0-9]+(?:\.[0-9]+)?)/i` dari `title` (fallback ke `episodeId`).
-
----
-
-### 2.4 Detail Episode & Daftar Resolusi/Server
-- **Endpoint**: `GET /episode/{episodeId}`
-- **Contoh**: `GET /episode/hnmgsws-s2-episode-10-sub-indo`
-- **Fungsi**: Mengambil URL pemutar default, daftar server per resolusi (`360p`, `480p`, `720p`), tombol Prev/Next episode, daftar episode, dan tautan unduh.
-
-**Contoh Response (`data`)**:
-```json
-{
-  "title": "Hyouken no Majutsushi ga Sekai wo Suberu Season 2 Episode 10 Subtitle Indonesia",
-  "animeId": "hyouken-suberu-s2-sub-indo",
-  "releaseTime": "Release on 12:52 am",
-  "defaultStreamingUrl": "https://desustream.net/dstream/odcdn/?id=...",
-  "hasPrevEpisode": true,
-  "prevEpisode": {
-    "title": "Prev",
-    "episodeId": "hnmgsws-s2-episode-9-sub-indo"
-  },
-  "hasNextEpisode": false,
-  "nextEpisode": null,
-  "server": {
-    "qualities": [
-      {
-        "title": "360p",
-        "serverList": [
-          { "title": "filedon", "serverId": "75DABD-5-8B5u" },
-          { "title": "vidhide", "serverId": "75DABD-6-8B5u" },
-          { "title": "mega", "serverId": "75DABD-7-8B5u" }
-        ]
-      },
-      {
-        "title": "480p",
-        "serverList": [ ... ]
-      },
-      {
-        "title": "720p",
-        "serverList": [ ... ]
-      }
-    ]
-  },
-  "downloadUrl": {
-    "qualities": [
-      {
-        "title": "Mp4_360p",
-        "size": "45.6 MB",
-        "urls": [
-          { "title": "Filedon", "url": "https://..." },
-          { "title": "GoFile", "url": "https://..." }
-        ]
-      }
-    ]
-  },
-  "info": {
-    "credit": "...",
-    "encoder": "...",
-    "duration": "24 Menit",
+  "series": {
+    "id": 153308,
+    "url": "black-clover",
+    "judul": "Black Clover",
+    "cover": "https://...jpg",
+    "status": "Completed",
     "type": "TV",
-    "genreList": [ ... ],
-    "episodeList": [
-      { "title": "Episode 10", "episodeId": "hnmgsws-s2-episode-10-sub-indo" }
-    ]
+    "rilis": "03 Oktober 2017",
+    "studio": "Studio Pierrot",
+    "genre": ["Action", "Fantasy"]
   }
 }
 ```
 
----
+`series` pada payload episode **tidak** menyertakan `episodes[]`; repository
+mengambil `GET /api/v1/series/{series.url}` (cache 5 menit) untuk daftar episode
+dan navigasi prev/next.
 
-### 2.5 Resolve URL Mirror Server (Ganti Resolusi / Server)
-- **Endpoint**: `GET /server/{serverId}`
-- **Contoh**: `GET /server/75DABD-5-8B5u`
-- **Fungsi**: Mengubah `serverId` dari `/episode/{episodeId}` menjadi URL embed pemutar video.
-- **Caching**: Jangan cache terlalu lama (URL token embed kadang memiliki masa berlaku).
+### 3.4 Provider video (`provide`)
 
-**Contoh Response (`data`)**:
-```json
-{
-  "url": "https://filedon.co/embed/ELq9vCo4BO"
-}
-```
-
----
-
-### 2.6 Endpoint Otakudesu Tambahan (Opsional)
-Endpoint berikut juga tersedia dan sudah terverifikasi aktif jika suatu saat dibutuhkan di Android:
-
-| Fitur | Endpoint | Query / Path |
+| `provide` | Host | Tipe URL |
 |---|---|---|
-| Semua Ongoing (Paginasi) | `GET /ongoing-anime?page={page}` | `page` (default `1`) |
-| Semua Tamat (Paginasi) | `GET /complete-anime?page={page}` | `page` (default `1`) |
-| Jadwal Rilis Mingguan | `GET /schedule` | `data`: array `{ day, anime_list: [{ title, slug, poster }] }` |
-| Daftar Semua Genre | `GET /genre` | `data.genreList`: `{ title, genreId }` |
-| Anime per Genre (Paginasi) | `GET /genre/{genreId}?page={page}` | `genreId`, `page` |
-| Detail Unduh Batch | `GET /batch/{batchId}` | `data.downloadUrl.formats[].qualities[].urls` |
+| `871` | `storage.animekita.org` | MP4 langsung `/ro/<4hex>-<epoch_ms>.mp4` |
+| `15` | `sjkt.animekita.org` | MP4 langsung |
+| `11`, `99` | `pixeldrain.com` | `/api/file/<id>?download` |
+
+URL video dapat diakses tanpa login dan mendukung HTTP Range
+(`Accept-Ranges: bytes`).
+
+Pemilihan stream default di aplikasi:
+
+1. Urutkan resolusi: `720p` → `1080p` → `480p` → `360p` → lainnya.
+2. Dalam resolusi yang sama, prioritaskan provider: `871` → `15` → `11` → `99`.
+3. URL pertama dipakai sebagai `defaultStreamingUrl`; seluruh kombinasi tetap
+   ditampilkan di pemilih server dan sheet download.
 
 ---
 
-## 3. Endpoint Filter Musim (AniList GraphQL API)
+## 4. Pemetaan ke Model Aplikasi
 
-Karena Otakudesu tidak memiliki endpoint `/season`, filter musim menggunakan **AniList GraphQL API** yang cepat, gratis, dan tanpa autentikasi.
+| Model | Sumber | Catatan |
+|---|---|---|
+| `HomeData` | 4 endpoint katalog | `ongoing`, `trending`, `movies`, `recommendations` |
+| `OngoingAnimeItem` | `/series/ongoing` | `episodes` dari `last_ch` (`Ep 12` → `12`) |
+| `CompletedAnimeItem` | trending / movie / recommendation | `score`, `episodes` dari `total_episode` |
+| `SearchAnimeItem` | `/series?search=`, `genre`, `status`, dll. | `genres` dari `genre[]` |
+| `GenreItem` | `genre[]` | `genreId` = slug, `title` = nama asli |
+| `AnimeDetail` | `/series/{slug}` | `episodes[]` → `episodeList`; `related[]` → `recommendedAnimeList` |
+| `EpisodeItem` | `episodes[]` | `episodeId` = numeric `id`; `title` = `Episode N` |
+| `EpisodeDetail` | `/episodes/{id}` + series detail | `stream[]` → `serverQualities` + `downloadQualities` |
+| `ServerMirror.serverId` | `video_data[].data` | berisi URL MP4 langsung (tanpa resolver terpisah) |
 
-- **Endpoint**: `POST https://graphql.anilist.co`
-- **Headers**:
-  - `Content-Type: application/json`
-  - `Accept: application/json`
+Pagination: backend tidak mengirim metadata total halaman. `PaginationInfo`
+menandai `hasNextPage = items.length >= 10`; halaman kosong berikutnya
+menandai akhir daftar.
 
-**Request Body (JSON)**:
-```json
-{
-  "query": "query ($season: MediaSeason, $year: Int, $page: Int, $sort: [MediaSort]) { Page(page: $page, perPage: 20) { pageInfo { currentPage lastPage hasNextPage } media(type: ANIME, season: $season, seasonYear: $year, sort: $sort, isAdult: false) { id title { romaji english } coverImage { large } averageScore episodes format } } }",
-  "variables": {
-    "season": "FALL",
-    "year": 2026,
-    "page": 1,
-    "sort": ["POPULARITY_DESC"]
+---
+
+## 5. Pemakaian di Kode
+
+```dart
+final repository = ref.read(animeRepositoryProvider);
+
+// Beranda
+final home = await repository.getHome();
+
+// Katalog & pencarian (mendukung page)
+final ongoing = await repository.getOngoingAnime(page: 1);
+final trending = await repository.getCatalogList('trending', page: 1);
+final search = await repository.searchAnime('black', page: 1);
+
+// Detail & streaming
+final detail = await repository.getAnimeDetail('black-clover');
+final firstEpisode = detail.episodeList.first; // episodeId = '148630'
+final episode = await repository.getEpisodeDetail(firstEpisode.episodeId);
+print(episode.defaultStreamingUrl); // URL MP4 langsung
+for (final group in episode.serverQualities) {
+  for (final mirror in group.serverList) {
+    print('${group.title} ${mirror.title} ${mirror.serverId}');
   }
 }
 ```
 
-**Nilai Variabel yang Valid**:
-- `season`: `"WINTER"` (Jan-Mar), `"SPRING"` (Apr-Jun), `"SUMMER"` (Jul-Sep), `"FALL"` (Okt-Des)
-- `year`: Integer (misal `2000` sampai tahun berjalan)
-- `page`: Integer mulai dari `1`
-- `sort`: `["POPULARITY_DESC"]` (Terpopuler) atau `["SCORE_DESC"]` (Skor Tertinggi)
-
-**Contoh Response (`data.Page`)**:
-```json
-{
-  "pageInfo": {
-    "currentPage": 1,
-    "lastPage": 5,
-    "hasNextPage": true
-  },
-  "media": [
-    {
-      "id": 195539,
-      "title": {
-        "romaji": "Cyberpunk: Edgerunners 2",
-        "english": "Cyberpunk: Edgerunners 2"
-      },
-      "coverImage": {
-        "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx195539-4LdfmKIHzuxr.png"
-      },
-      "averageScore": 82,
-      "episodes": 10,
-      "format": "ONA"
-    }
-  ]
-}
-```
-> **Konversi Skor**: `averageScore` dari AniList berskala 0-100, bagi `10` (misal `82 -> "8.2"`) agar seragam dengan skala skor Otakudesu.
-> **Integrasi ke Pemutar Otakudesu**: Saat pengguna mengetuk item dari halaman Musim, arahkan ke layar Pencarian dengan query `title.romaji` (`GET /search/{romaji}`) untuk membuka versi sub-Indo di Otakudesu.
-
----
-
-## 4. Alur Navigasi Data yang Direkomendasikan di Android
-
-```text
-[HomeScreen]  --> GET /home
-    |-- klik anime      --> [DetailScreen] --> GET /anime/{animeId}
-    |-- klik cari       --> [SearchScreen] --> GET /search/{keyword}
-    |-- klik musim      --> [SeasonScreen] --> POST graphql.anilist.co
-    |                           |-- klik anime --> [SearchScreen(query = title.romaji)]
-    |-- klik lanjut     --> [PlayerScreen] --> GET /episode/{episodeId}
-
-[DetailScreen] --> GET /anime/{animeId}
-    |-- klik "Episode N" --> [PlayerScreen] --> GET /episode/{episodeId}
-
-[PlayerScreen] --> GET /episode/{episodeId}
-    |-- default load    --> WebView.loadUrl(defaultStreamingUrl)
-    |-- pilih 360p/480p/720p server --> GET /server/{serverId} --> WebView.loadUrl(data.url)
-    |-- simpan lokal    --> Room/DataStore (WatchHistory)
-```
-
----
-
-## 5. Penanganan Error Standar
-
-| Kondisi | Kode HTTP / Kasus | Aksi di Aplikasi Android |
-|---|---|---|
-| Rate limit tercapai | `429` | Tampilkan pesan: *"Batas permintaan tercapai, tunggu 1 menit lalu coba lagi."* + tombol Coba Lagi |
-| Tidak ada koneksi / timeout | `IOException` / `SocketTimeoutException` | Tampilkan state offline + tombol Muat Ulang |
-| Data kosong | `animeList` kosong | Tampilkan Empty State yang mengarahkan ke pencarian / beranda |
-| Mirror server gagal | `/server/{id}` error atau `url` kosong | Jangan tutup player; tampilkan snackbar/pesan agar user memilih mirror atau resolusi lain |
+Semua method repository dibungkus cache TTL 5 menit (`MemoryTtlCache`) dan
+melempar `AppApiException` dengan pesan Indonesia untuk kondisi offline,
+rate-limit (`429`), `404`, dan gangguan server (`5xx`).

@@ -1,11 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../core/network/dio_client.dart';
+import '../../core/network/animeverse_client.dart';
+import '../../core/network/animeverse_session_store.dart';
 import '../../core/network/memory_ttl_cache.dart';
 import '../../core/storage/local_library_store.dart';
 import '../repositories/anime_repository.dart';
-import '../repositories/season_repository.dart';
 
 /// Must be overridden in `ProviderScope` inside `main.dart` with the initialized
 /// [SharedPreferences] instance.
@@ -20,24 +20,22 @@ final localLibraryStoreProvider = Provider<LocalLibraryStore>(
   (ref) => LocalLibraryStore(ref.watch(sharedPreferencesProvider)),
 );
 
-/// Provides the shared [DioClient] for Otakudesu REST & AniList GraphQL APIs.
-final dioClientProvider = Provider<DioClient>((ref) => DioClient());
+/// Provides the encrypted [AnimeVerseClient] (X25519 handshake + AES transport)
+/// with its session persisted in [SharedPreferences].
+final animeVerseClientProvider = Provider<AnimeVerseClient>((ref) {
+  final prefs = ref.watch(sharedPreferencesProvider);
+  return AnimeVerseClient(
+    store: SharedPreferencesSessionStore(prefs),
+  );
+});
 
 /// Provides the shared in-memory TTL cache used across repositories.
 final memoryCacheProvider = Provider<MemoryTtlCache>((ref) => MemoryTtlCache());
 
-/// Provides [AnimeRepository] for all Otakudesu catalog, detail, and mirror calls.
+/// Provides [AnimeRepository] for all AnimeLovers catalog, detail, and stream calls.
 final animeRepositoryProvider = Provider<AnimeRepository>(
   (ref) => AnimeRepository(
-    dioClient: ref.watch(dioClientProvider),
-    cache: ref.watch(memoryCacheProvider),
-  ),
-);
-
-/// Provides [SeasonRepository] for AniList GraphQL seasonal catalog queries.
-final seasonRepositoryProvider = Provider<SeasonRepository>(
-  (ref) => SeasonRepository(
-    dioClient: ref.watch(dioClientProvider),
+    client: ref.watch(animeVerseClientProvider),
     cache: ref.watch(memoryCacheProvider),
   ),
 );

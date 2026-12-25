@@ -56,6 +56,45 @@ class AppApiException implements Exception {
     );
   }
 
+  /// Creates an exception from an HTTP status code and an API error payload.
+  factory AppApiException.api({
+    required int? statusCode,
+    String? code,
+    String? message,
+  }) {
+    final technical = <String>[
+      if (statusCode != null) 'HTTP $statusCode',
+      if (code != null && code.isNotEmpty) code,
+      if (message != null && message.isNotEmpty) message,
+    ].join(': ');
+
+    if (statusCode == 429) {
+      return AppApiException.rateLimited(technicalMessage: technical);
+    }
+
+    if (statusCode == 404) {
+      return AppApiException(
+        userMessage: 'Data yang diminta tidak ditemukan.',
+        technicalMessage: technical,
+        statusCode: statusCode,
+      );
+    }
+
+    if (statusCode != null && statusCode >= 500) {
+      return AppApiException(
+        userMessage: 'Server sedang mengalami gangguan. Coba lagi beberapa saat.',
+        technicalMessage: technical,
+        statusCode: statusCode,
+      );
+    }
+
+    return AppApiException(
+      userMessage: 'Terjadi kesalahan saat memuat data. Silakan coba lagi.',
+      technicalMessage: technical,
+      statusCode: statusCode,
+    );
+  }
+
   /// Maps a [DioException] to a typed [AppApiException].
   factory AppApiException.fromDioException(DioException error) {
     final statusCode = error.response?.statusCode;
