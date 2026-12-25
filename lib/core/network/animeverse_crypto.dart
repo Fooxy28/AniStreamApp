@@ -19,12 +19,13 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart';
 
-/// Hard-coded handshake passphrase embedded in AnimeLovers `libapp.so`.
-const String kAnimeVerseStaticKey =
-    'TIR9cVnmr1rxOqtGIztdGy2UX704PbZ2EHoJAhyeojolU3IZxZ4YEaPQcawSXvLq';
+import 'animeverse_vault.dart';
 
-/// HKDF info label embedded in AnimeLovers `libapp.so`.
-const String kAnimeVerseHkdfInfo = 'anilovers-enc-session-v3';
+/// Handshake passphrase decoded at runtime from [AnimeVerseVault].
+String get kAnimeVerseStaticKey => AnimeVerseVault.staticKey;
+
+/// HKDF info label decoded at runtime from [AnimeVerseVault].
+String get kAnimeVerseHkdfInfo => AnimeVerseVault.hkdfInfo;
 
 /// Static helpers for the AnimeLovers encrypted transport.
 class AnimeVerseCrypto {

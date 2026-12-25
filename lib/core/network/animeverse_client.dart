@@ -11,18 +11,21 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 
 import '../utils/defensive_json.dart';
 import 'animeverse_crypto.dart';
+import 'animeverse_vault.dart';
 import 'api_exception.dart';
 
-/// Base URL of the AnimeLovers backend.
-const String kAnimeVerseBaseUrl = 'https://api.animeverse.id';
+/// Base URL of the AnimeLovers backend (decoded at runtime).
+String get kAnimeVerseBaseUrl => AnimeVerseVault.baseUrl;
 
-/// User-Agent used by the official AnimeLovers Android app.
-const String kAnimeVerseUserAgent = 'AnimeLovers/1.3.6';
+/// User-Agent used by the official AnimeLovers Android app (decoded at runtime).
+String get kAnimeVerseUserAgent => AnimeVerseVault.userAgent;
 
 /// Minimal persistence contract for the encrypted session state.
 abstract class SessionStore {
@@ -107,8 +110,8 @@ class AnimeVerseClient {
   AnimeVerseClient({
     Dio? dio,
     SessionStore? store,
-    String baseUrl = kAnimeVerseBaseUrl,
-  })  : _dio = dio ?? _createDio(baseUrl),
+    String? baseUrl,
+  })  : _dio = dio ?? _createDio(baseUrl ?? kAnimeVerseBaseUrl),
         _store = store ?? InMemorySessionStore();
 
   final Dio _dio;
@@ -121,7 +124,7 @@ class AnimeVerseClient {
   Future<void>? _pendingReset;
 
   static Dio _createDio(String baseUrl) {
-    return Dio(
+    final dio = Dio(
       BaseOptions(
         baseUrl: baseUrl,
         connectTimeout: const Duration(seconds: 15),
@@ -129,12 +132,21 @@ class AnimeVerseClient {
         sendTimeout: const Duration(seconds: 15),
         responseType: ResponseType.plain,
         validateStatus: (status) => status != null && status < 600,
-        headers: const <String, dynamic>{
+        headers: <String, dynamic>{
           'User-Agent': kAnimeVerseUserAgent,
           'Accept': 'application/json',
         },
       ),
     );
+    dio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () {
+        final client = HttpClient();
+        // Bypass system/Wi-Fi MITM proxies for encrypted API traffic.
+        client.findProxy = (_) => 'DIRECT';
+        return client;
+      },
+    );
+    return dio;
   }
 
   /// Returns the decrypted response envelope (`{success, data, ...}`).
@@ -212,7 +224,7 @@ class AnimeVerseClient {
     Response<dynamic> response;
     try {
       response = await _dio.post<dynamic>(
-        '/api/v1/auth/handshake',
+        AnimeVerseVault.handshakePath,
         data: encryptedBody,
         options: Options(
           headers: <String, dynamic>{

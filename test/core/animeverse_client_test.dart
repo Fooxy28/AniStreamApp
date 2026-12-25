@@ -4,9 +4,12 @@ import 'dart:typed_data';
 
 import 'package:anistream_app/core/network/animeverse_client.dart';
 import 'package:anistream_app/core/network/animeverse_crypto.dart';
+import 'package:anistream_app/core/network/animeverse_session_store.dart';
+import 'package:anistream_app/core/network/animeverse_vault.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _Concurrent428Adapter implements HttpClientAdapter {
   int handshakeCount = 0;
@@ -156,5 +159,40 @@ void main() {
     expect(results[1]['success'], isTrue);
     // Only 1 initial handshake + 1 shared re-handshake.
     expect(adapter.handshakeCount, 2);
+  });
+
+  test('AnimeVerseVault decodes obfuscated API constants accurately', () {
+    expect(AnimeVerseVault.baseUrl, 'https://api.animeverse.id');
+    expect(AnimeVerseVault.userAgent, 'AnimeLovers/1.3.6');
+    expect(AnimeVerseVault.staticKey, hasLength(64));
+    expect(AnimeVerseVault.hkdfInfo, 'anilovers-enc-session-v3');
+    expect(AnimeVerseVault.handshakePath, '/api/v1/auth/handshake');
+    expect(AnimeVerseVault.sessionStoragePassphrase.length, greaterThanOrEqualTo(32));
+  });
+
+  test('SharedPreferencesSessionStore encrypts session payload at rest',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final store = SharedPreferencesSessionStore(prefs);
+
+    const payload = <String, dynamic>{
+      'private_key': 'secret-priv-key',
+      'public_key': 'secret-pub-key',
+      'session_id': 'sess-xyz-123',
+      'server_public_key': 'srv-pub-key',
+      'passphrase': 'derived-passphrase-value',
+      'expires_at': 1999999999,
+    };
+    await store.write(payload);
+
+    final raw = prefs.getString(SharedPreferencesSessionStore.storageKey) ?? '';
+    expect(raw, isNotEmpty);
+    expect(raw, isNot(contains('secret-priv-key')));
+    expect(raw, isNot(contains('derived-passphrase-value')));
+    expect(raw, isNot(contains('sess-xyz-123')));
+
+    final restored = await store.read();
+    expect(restored, equals(payload));
   });
 }
