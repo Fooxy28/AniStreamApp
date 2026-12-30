@@ -1,6 +1,6 @@
 # AniStreamApp — Dokumen Desain v1 (Android Mobile)
 
-Dokumen ini merupakan hasil sesi brainstorming terstruktur untuk membangun **AniStreamApp**, versi aplikasi mobile Android dari `AniStreamWeb`. Sejak pembaruan API v2, seluruh data katalog, detail, pencarian, dan URL streaming diambil dari backend **AnimeLovers V3** (`https://api.animeverse.id`, terenkripsi X25519 + AES-256-CBC) — bukan lagi API publik Otakudesu/AniList. Detail protokol ada di `API_DOCS.md`.
+Dokumen ini merupakan hasil sesi brainstorming terstruktur untuk membangun **AniStreamApp**, versi aplikasi mobile Android dari `AniStreamWeb`. Seluruh data katalog, detail, pencarian, dan streaming dikelola melalui lapisan repository internal aplikasi.
 
 ---
 
@@ -26,7 +26,7 @@ Dokumen ini merupakan hasil sesi brainstorming terstruktur untuk membangun **Ani
 ## 2. Asumsi & Non-Functional Requirements (NFR)
 
 - **Performa**: Cold start cepat (< 2 detik di HP Android modern), scroll daftar poster 60fps dengan image memory/disk cache terukur, dan ukuran APK rilis ringkas menggunakan `--split-per-abi` (~18–22 MB).
-- **Skala & Trafik**: Aplikasi memanggil API AnimeLovers langsung dari perangkat tanpa server perantara. Satu handshake X25519 berlaku 24 jam dan menghasilkan passphrase sesi AES-256-CBC; sesi disimpan di `SharedPreferences` dan dipakai ulang sampai kedaluwarsa. Cache in-memory TTL **5 menit** untuk seluruh katalog/detail/episode mengurangi panggilan jaringan dan handshake ulang.
+- **Skala & Trafik**: Aplikasi menggunakan cache in-memory TTL **5 menit** untuk katalog/detail/episode guna mengurangi panggilan jaringan dan menjaga performa tetap ringan.
 - **Keamanan & Privasi**: Zero telemetry/analytics/tracking; Daftar Tonton dan Riwayat tersimpan 100% lokal di perangkat; WebView memblokir popup/redirect ke domain pihak ketiga; permintaan gambar poster tidak mengirim header `Referer`.
 - **Reliabilitas**: Penanganan offline, timeout, HTTP `429`, dan mirror video mati secara elegan tanpa mengeluarkan pengguna dari layar pemutar.
 - **Maintenance**: Seluruh UI menggunakan Bahasa Indonesia (konsisten dengan `AniStreamWeb`). Proyek mudah di-build ulang dari perangkat lokal menggunakan Flutter 3.50.2 + OpenJDK 17 + Android SDK 36 yang sudah terpasang.
@@ -38,8 +38,8 @@ Dokumen ini merupakan hasil sesi brainstorming terstruktur untuk membangun **Ani
 | # | Keputusan | Alternatif yang Dipertimbangkan | Alasan Dipilih |
 |---|---|---|---|
 | 1 | **Framework**: Flutter (Dart) + Integrated Android WebView (`flutter_inappwebview`) | Native Android (Kotlin + Jetpack Compose); Hybrid Web Wrapper (Capacitor) | Toolchain Flutter 3.50.2 + JDK 17 + Android SDK 36 sudah terpasang & lulus `flutter doctor`; animasi halus 60–120fps di Android 9+; kontrol WebView (fullscreen & anti-redirect) matang; maintenance satu codebase lebih cepat dan aman dibanding nested iframe di Capacitor. |
-| 2 | **Cakupan Fitur**: Beranda 4 section + Jelajah Katalog/Genre + Tab Film + Pencarian paginasi | Tanpa tab Film; tanpa Jelajah Genre | Backend AnimeLovers menyediakan endpoint `ongoing`, `trending`, `movie`, `recommendation`, filter `genre/status/type`, dan pencarian berhalaman. |
-| 3 | **Pemutar Video**: `flutter_inappwebview` + auto-fullscreen landscape + pemblokir popup/redirect + Download via browser | Ekstraksi stream native ExoPlayer | Backend AnimeLovers mengembalikan URL MP4 direct (`storage.animekita.org`, `pixeldrain.com`), sehingga WebView cukup memuat URL video langsung tanpa resolver embed. |
+| 2 | **Cakupan Fitur**: Beranda, Jelajah multi-filter, Tab Movie, Genre, & Pencarian paginasi | Tanpa tab Movie; tanpa Jelajah Genre | Menyediakan navigasi lengkap untuk katalog ongoing, trending, movie, rekomendasi, filter multi-kriteria, dan pencarian berhalaman. |
+| 3 | **Pemutar Video**: Pemutar video native (`video_player`) + fallback WebView + fullscreen landscape | Hanya WebView | Pemutar native memberikan pengalaman mulus dengan kontrol gesture, mini-player, skip intro/outro, dan dukungan pemutaran offline in-app. |
 | 4 | **Target Perangkat**: Minimum Android 9.0 (API 28), fokus animasi halus & UI kaya | Android 7.0 (API 24) entry-level; Ultra-ringan <5 MB wrapper | Sesuai target HP Android modern pengguna saat ini; mempermudah dukungan WebView modern dan animasi lancar. |
 | 5 | **Visual & Navigasi**: Dark cinema (`#111113` + `#c62828`) + 4-tab Bottom Navigation Bar | Tambah toggle Light Mode; Material You dynamic color | Mempertahankan identitas kuat `AniStreamWeb` sekaligus memberikan ergonomi jempol khas aplikasi Android (Beranda, Jelajah, Film, Pustaka). |
 | 6 | **Arsitektur & Paket**: Feature-First Layered + `flutter_riverpod` + `go_router` + `dio` + `cached_network_image` + `shared_preferences` | BLoC + SQLite/Drift; Provider + http mentah | Ringan, YAGNI, minim boilerplate; `shared_preferences` cukup untuk Bookmark & maks. 50 Riwayat tanpa overhead database relasional. |
@@ -56,11 +56,11 @@ lib/
 ├── app.dart                  # MaterialApp.router + tema dark cinema
 ├── core/
 │   ├── theme/                # AppColors, AppTypography, AppTheme (#111113, #c62828)
-│   ├── network/              # AnimeVerseClient (X25519/AES), AnimeVerseCrypto, SessionStore, MemoryTtlCache, AppApiException
+│   ├── network/              # HTTP client internal, MemoryTtlCache, AppApiException
 │   ├── storage/              # LocalLibraryStore (SharedPreferences JSON)
 │   └── utils/                # EpisodeNormalizer, BatchFilter, DefensiveJson
 ├── data/
-│   ├── models/               # Model data AnimeLovers (series, episode, stream)
+│   ├── models/               # Model data aplikasi (series, episode, stream)
 │   └── repositories/         # AnimeRepository
 └── features/
     ├── shell/                # StatefulShellRoute + 4-tab Bottom Navigation Bar
@@ -82,17 +82,15 @@ lib/
 - **4 Tab Bottom Navigation Bar** (`StatefulShellRoute` agar posisi scroll terjaga):
   1. **Beranda**: Logo `AniStream` + tombol Cari → *Lanjut Tonton* (horizontal), *Sedang Tayang* (grid + *Lihat Semua*), *Trending*, *Film Pilihan*, *Rekomendasi* (list horizontal + *Lihat Semua*).
   2. **Jelajah**: Sub-tab **Katalog** (chip *Sedang Tayang / Trending / Film / Rekomendasi* dengan paginasi) & Sub-tab **Genre** (chip genre → daftar anime per genre dengan pagination).
-  3. **Film**: Katalog film anime berhalaman (`/api/v1/series/movie`) → tap kartu ke Detail.
+  3. **Movie**: Katalog movie dalam bentuk list card vertikal dengan pengurutan serta filter genre dan tahun rilis.
   4. **Pustaka**: Sub-tab **Daftar Tonton** (hapus per-item) & **Riwayat Tontonan** (maks. 50 item, deduplikasi per anime/episode, tombol hapus semua).
 - **Layar Sekunder (Fullscreen Stack tanpa Bottom Nav)**: **Pencarian**, **Detail Anime**, **Pemutar Video**, dan **Daftar Anime (Ongoing / Complete / Trending / Rekomendasi / Genre)**.
 
 ### 4.3 Alur Data, Caching & Penyimpanan Lokal
 
-- **AnimeLovers API** (`https://api.animeverse.id`):
-  - Handshake `POST /api/v1/auth/handshake` (`X-Enc-Ver: 2`) → `session_id` + `server_public_key` X25519.
-  - Semua request data memakai `X-Enc-Ver: 3` + `X-Enc-Session`; body OpenSSL `Salted__` AES-256-CBC.
-  - Cache in-memory TTL **5 menit** untuk `home`, `ongoing`, `complete`, `catalog`, `search`, `genres`, `genre`, `series/{slug}`, dan `episodes/{id}`. Pull-to-refresh dapat bypass cache.
-  - Sesi disimpan di `SharedPreferences` (`animeverse_enc_session_v3`); `HTTP 428 ENC_SESSION_REQUIRED` memicu handshake ulang otomatis lalu retry satu kali.
+- **Lapisan Data & Cache**:
+  - Komunikasi jaringan ditangani secara terpusat oleh repository internal aplikasi.
+  - Cache in-memory TTL **5 menit** untuk katalog, detail, dan episode. Pull-to-refresh dapat bypass cache.
 - **Poster Images**: `cached_network_image` tanpa header `Referer`.
 - **Penyimpanan Lokal** (`shared_preferences`):
   - `anistream_bookmarks_v1`: daftar anime tersimpan (`animeId`, `title`, `poster`, `status`, `savedAt`).
@@ -102,7 +100,7 @@ lib/
 
 - **Area Video 16:9** menggunakan `flutter_inappwebview`:
   - `javaScriptEnabled: true`, `domStorageEnabled: true`, `mediaPlaybackRequiresUserGesture: false`, `supportMultipleWindows: false`, `javaScriptCanOpenWindowsAutomatically: false`.
-  - Memuat `defaultStreamingUrl` (URL MP4 langsung dari `storage.animekita.org` / `pixeldrain.com`) dengan header `Referer` kosong.
+  - Memuat stream video langsung dengan pemutar native (fallback WebView bila diperlukan) dan header `Referer` kosong.
 - **Auto-Fullscreen Landscape**:
   - `onEnterFullscreen`: mengunci orientasi landscape (`SystemChrome.setPreferredOrientations`) dan mengaktifkan mode immersive (`SystemUiMode.immersiveSticky`).
   - `onExitFullscreen`: mengembalikan ke portrait dan menampilkan system UI.
@@ -123,12 +121,12 @@ lib/
   - Filter `[batch]` / `-batch` di Pencarian; normalisasi judul episode via regex `/(?:episode|eps?)\s*([0-9]+(?:\.[0-9]+)?)/i`.
   - Lifecycle WebView: pause/stop audio saat app masuk background atau halaman di-dispose.
 - **Risiko Utama yang Diakui**:
-  1. **Perubahan/downtime API pihak ketiga** (`sankavollerei.web.id` atau mirror embed): dimitigasi dengan parser defensif, pesan error jelas, multi-mirror switching, dan tombol fallback browser.
+  1. **Perubahan/downtime layanan upstream**: dimitigasi dengan parser defensif, pesan error jelas, dan perpindahan server otomatis.
   2. **Perilaku iframe embed beragam** (beberapa host embed mungkin memakai redirect internal sebelum memuat video): whitelist host di `shouldOverrideUrlLoading` perlu mengizinkan subdomain host embed aktif serta fallback aman ke browser bila diblokir.
   3. **Rate limit 30 req/menit**: dimitigasi dengan TTL cache 5–10 menit, debounce pencarian 400ms, dan menghindari prefetch berlebihan.
 
 ### 4.6 Strategi Verifikasi & Testing
 
-1. **Unit Tests (`flutter test`)**: Parser JSON defensif (Otakudesu & AniList), filter `[batch]`, normalizer episode, TTL cache + handling `429`, serta `LocalLibraryStore` (Bookmark & Riwayat).
+1. **Unit Tests (`flutter test`)**: Parser JSON defensif, filter `[batch]`, normalizer episode, TTL cache + handling `429`, `LocalLibraryStore` (Bookmark, Riwayat, Progress, Settings), serta manajemen download offline.
 2. **Widget Tests**: Navigasi 4 tab Bottom Nav, state loading/error/empty, filter/sort daftar episode, dan interaksi switch server/download.
 3. **Static Analysis & Release Build**: `flutter analyze` bersih tanpa error/warning + `flutter build apk --release --split-per-abi` untuk memastikan AndroidManifest, izin internet, orientasi layar, dan ukuran APK rilis sesuai target.

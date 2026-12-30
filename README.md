@@ -1,21 +1,37 @@
 # AniStreamApp
 
-**AniStreamApp** adalah versi Android native (Flutter) dari **AniStreamWeb** dengan antarmuka *dark cinema UI* yang ringan, responsif, dan **bebas login**. Dirancang untuk pengalaman menonton anime sub Indo yang nyaman di perangkat Android 9+ tanpa gangguan popup maupun redirect iklan.
+**AniStreamApp** adalah aplikasi Android (Flutter) dengan antarmuka *dark cinema UI* yang ringan, responsif, dan **bebas login**. Dirancang untuk pengalaman menonton anime & donghua subtitle Indonesia yang nyaman di perangkat Android 9+.
 
 ## Fitur Utama
 
-- **Beranda**: Section *Sedang Tayang*, *Trending*, *Film Pilihan*, dan *Rekomendasi* dari backend AnimeLovers V3.
-- **Jelajah Katalog & Genre**: Kategori ongoing, trending, film, dan rekomendasi dengan paginasi, plus daftar genre yang diagregasi dari API.
-- **Tab Film**: Katalog film anime dengan paginasi.
-- **Pencarian Cerdas**: Pencarian cepat dengan paginasi (10 hasil per halaman).
-- **Detail Anime**: Sinopsis lengkap, informasi status, skor, genre, daftar episode, dan rekomendasi serupa.
-- **Pemutar Video WebView**:
-  - *Auto-fullscreen landscape* saat menonton.
-  - Pemutar video langsung (MP4) dari jaringan streaming AnimeLovers.
-  - Pilihan resolusi dan mirror server (AnimeKita, Pixeldrain, SJKT).
-  - Tautan **Download** langsung per episode.
-- **Pustaka Offline**: Simpan **Daftar Tonton (Watchlist)** dan lacak **Riwayat Tonton (History)** secara lokal di perangkat tanpa perlu akun.
-- **API Terenkripsi**: Handshake X25519 + HKDF-SHA256 + AES-256-CBC (`Salted__`) ke `https://api.animeverse.id`. Tidak ada lagi ketergantungan pada API publik Otakudesu/AniList.
+- **Beranda**: *Lanjut Tonton* dengan progress bar, *Sedang Tayang* (grid 3×3), *Genre* (2 baris scroll ke samping + halaman Semua Genre), *Trending*, *Movie Pilihan*, dan *Rekomendasi* personal (5 daftar vertikal berdasarkan tontonan terakhir).
+- **Sedang Tayang**: Dikelompokkan per hari rilis Indonesia (*Hari Ini*, *Kemarin*, nama hari) untuk 1 minggu terakhir.
+- **Top 30 Trending**: Tampilan peringkat vertikal dengan desain podium khusus untuk Top 1–3 dan kartu aksen untuk Top 4–10.
+- **Jelajah (All Anime)**: Filter lengkap multi-genre, tipe konten (*Anime / Donghua*), format (*TV/Series, Movie, Special, OVA, ONA*), status, musim rilis, tahun rilis, dan urutan.
+- **Movie**: Katalog movie dalam bentuk list card vertikal dengan pengurutan (*Terbaru Rilis, Skor Tertinggi, A–Z, Z–A, Terlama Rilis*) serta filter genre dan tahun rilis.
+- **Pencarian**: Pencarian cepat dengan paginasi.
+- **Detail Anime**:
+  - Zoom cover layar penuh (*pinch-to-zoom*).
+  - Chip genre yang langsung menuju halaman genre terkait.
+  - Tombol *Mulai Nonton / Lanjut* & *Terbaru* di samping cover.
+  - Bookmark di pojok kanan atas.
+  - Unduhan episode satuan maupun massal (mode seleksi banyak episode).
+- **Pemutar Video Native**:
+  - Kontrol overlay responsif, auto-hide cepat, *double-tap* kiri/kanan untuk maju/mundur (aktif saat overlay tampil maupun tersembunyi), dan gesture geser kecerahan/volume.
+  - Kunci layar (*screen lock*), kecepatan pemutaran, dan mode fullscreen landscape yang tetap terkunci saat berpindah episode (*Next / Previous*).
+  - Pemilihan resolusi & server ringkas (`Server 1`, `Server 2`, dst.).
+  - Tetap berjalan saat membuka menu notifikasi.
+  - **Bottom Mini-Player** gaya YouTube saat menekan *Detail Anime* ketika video berjalan.
+  - Fitur **Skip Intro & Outro** (otomatis maupun manual) yang dapat diatur di halaman Pengaturan.
+- **Download Offline In-App**:
+  - Video disimpan secara privat di dalam aplikasi (tidak masuk ke galeri) dan diputar langsung menggunakan pemutar aplikasi.
+  - Otomatis memilih server optimal sesuai resolusi pilihan.
+  - Halaman **Antrean Unduhan** untuk memantau progres download aktif.
+  - Otomatis mengarahkan ke halaman **Download Offline** saat aplikasi dibuka tanpa koneksi internet.
+- **Pustaka & Progress Episode**:
+  - Tab **Tonton**, **Riwayat**, dan **Download** dengan filter pemisah **Semua / Anime / Donghua**.
+  - Bar persentase tontonan dan penanda abu-abu untuk episode yang sudah ditonton.
+- **Pengaturan**: Auto Skip Intro/Outro, estimasi skip, auto-play episode berikutnya, durasi double-tap skip, resolusi default streaming/download, opsi unduh hanya via Wi-Fi, serta pembersih cache & penyimpanan.
 
 ## Unduh & Instalasi
 
@@ -54,4 +70,3 @@ Berkas APK hasil build akan tersimpan di `build/app/outputs/flutter-apk/`.
 ## Dokumentasi
 
 - [DESIGN.md](DESIGN.md) — Spesifikasi desain UI/UX dan arsitektur aplikasi.
-- [API_DOCS.md](API_DOCS.md) — Dokumentasi endpoint API dan struktur data.
