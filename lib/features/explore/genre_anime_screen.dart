@@ -248,7 +248,7 @@ class _GenreAnimeScreenState extends ConsumerState<GenreAnimeScreen> {
               crossAxisCount: columns,
               crossAxisSpacing: 12,
               mainAxisSpacing: 16,
-              childAspectRatio: 0.50,
+              childAspectRatio: 0.46,
             ),
           ),
         ),

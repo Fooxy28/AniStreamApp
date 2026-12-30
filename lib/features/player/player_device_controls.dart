@@ -86,4 +86,30 @@ class PlayerDeviceControls {
       // Ignore platform failures softly.
     }
   }
+
+  /// Returns `true` when the device has a validated internet connection.
+  /// Defaults to `true` outside Android runtime so tests stay online.
+  static Future<bool> isOnline() async {
+    try {
+      final result = await _channel.invokeMethod<bool>('isOnline');
+      return result ?? true;
+    } on MissingPluginException {
+      return true;
+    } on PlatformException {
+      return true;
+    }
+  }
+
+  /// Returns `true` when the active network transport is Wi-Fi.
+  /// Defaults to `true` outside Android runtime.
+  static Future<bool> isWifi() async {
+    try {
+      final result = await _channel.invokeMethod<bool>('isWifi');
+      return result ?? true;
+    } on MissingPluginException {
+      return true;
+    } on PlatformException {
+      return true;
+    }
+  }
 }

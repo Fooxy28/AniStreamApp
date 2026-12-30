@@ -261,7 +261,7 @@ class PosterGridSkeleton extends StatelessWidget {
         crossAxisCount: crossAxisCount,
         crossAxisSpacing: 12,
         mainAxisSpacing: 16,
-        childAspectRatio: 0.52,
+        childAspectRatio: 0.46,
       ),
       itemBuilder: (context, index) => const PosterCardSkeleton(),
     );

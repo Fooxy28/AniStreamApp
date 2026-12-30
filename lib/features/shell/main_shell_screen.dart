@@ -48,7 +48,7 @@ class MainShellScreen extends StatelessWidget {
             NavigationDestination(
               icon: Icon(Icons.movie_outlined),
               selectedIcon: Icon(Icons.movie_rounded),
-              label: 'Film',
+              label: 'Movie',
             ),
             NavigationDestination(
               icon: Icon(Icons.bookmarks_outlined),

@@ -293,14 +293,23 @@ void main() {
       expect(episode.serverQualities.map((q) => q.title), <String>['480p', '720p']);
       expect(
         episode.serverQualities.last.serverList.map((m) => m.title),
-        <String>['Pixeldrain', 'AnimeKita'],
+        <String>['Server 1', 'Server 2'],
       );
+      // Optimal provider (871 AnimeKita) is ranked as Server 1 before Pixeldrain (99).
       expect(
         episode.serverQualities.last.serverList.first.serverId,
+        'https://storage.animekita.org/ro/720.mp4',
+      );
+      expect(
+        episode.serverQualities.last.serverList.last.serverId,
         'https://pixeldrain.com/api/file/720',
       );
       expect(
         episode.downloadQualities.last.urls.first.url,
+        'https://storage.animekita.org/ro/720.mp4',
+      );
+      expect(
+        episode.downloadQualities.last.urls.last.url,
         'https://pixeldrain.com/api/file/720?download',
       );
       expect(episode.downloadQualities.last.urls, hasLength(2));
@@ -328,7 +337,7 @@ void main() {
         <String>['Action', 'Fantasy', 'Slice of Life'],
       );
       expect(genres.first.genreId, 'action');
-      expect(client.calls, hasLength(6));
+      expect(client.calls, hasLength(4));
     });
 
     test('getGenreAnime resolves a genre slug to its display name', () async {

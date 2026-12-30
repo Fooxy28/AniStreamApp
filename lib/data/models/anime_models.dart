@@ -22,6 +22,16 @@ String _slugFrom(Map<String, dynamic> json) => _cleanSlug(
       readString(json, 'url', aliases: const <String>['animeId', 'slug']),
     );
 
+/// Strips placeholder strings such as `"N/A"`, `"-"`, or `"null"`.
+String? _cleanMeta(String? raw) {
+  if (raw == null) return null;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final lower = trimmed.toLowerCase();
+  if (lower == 'n/a' || lower == 'null' || lower == '-') return null;
+  return trimmed;
+}
+
 /// Parses an episode count from `total_episode`, `last_ch`, or a numeric list.
 String? _episodeCountFrom(Map<String, dynamic> json) {
   final total = parseEpisodesCount(json['total_episode']);
@@ -63,21 +73,79 @@ List<GenreItem> _genresFrom(Map<String, dynamic> json) {
 /// Formats a Unix epoch (seconds or milliseconds, number or string) as
 /// `yyyy-MM-dd`.
 String? formatAnimeVerseTimestamp(dynamic value) {
-  if (value == null) return null;
-  int? raw;
-  if (value is int) {
-    raw = value;
-  } else if (value is num) {
-    raw = value.toInt();
-  } else {
-    raw = int.tryParse(value.toString().trim());
-  }
-  if (raw == null || raw <= 0) return null;
-  final millis = raw < 100000000000 ? raw * 1000 : raw;
-  final date = DateTime.fromMillisecondsSinceEpoch(millis);
+  final date = parseUnixTimestamp(value);
+  if (date == null) return null;
   final month = date.month.toString().padLeft(2, '0');
   final day = date.day.toString().padLeft(2, '0');
   return '${date.year}-$month-$day';
+}
+
+/// Time window (seconds) for skipping opening (`op`) or ending (`ed`).
+class SkipWindow {
+  const SkipWindow({
+    required this.startSeconds,
+    required this.endSeconds,
+  });
+
+  final double startSeconds;
+  final double endSeconds;
+
+  bool contains(double seconds) =>
+      seconds >= startSeconds && seconds < endSeconds;
+
+  static SkipWindow? fromDynamic(dynamic raw) {
+    if (raw == null || raw is! Map) return null;
+    final map = asJsonMap(raw);
+    double? readSec(List<String> keys) {
+      for (final key in keys) {
+        final v = map[key];
+        if (v is num) return v.toDouble();
+        if (v is String) {
+          final parsed = double.tryParse(v.trim());
+          if (parsed != null) return parsed;
+        }
+      }
+      return null;
+    }
+
+    final start = readSec(const <String>[
+      'start',
+      'start_time',
+      'startTime',
+      'begin',
+      'from',
+    ]);
+    final end = readSec(const <String>[
+      'end',
+      'end_time',
+      'endTime',
+      'stop',
+      'to',
+    ]);
+    if (start == null || end == null || end <= start) return null;
+    return SkipWindow(startSeconds: start, endSeconds: end);
+  }
+}
+
+/// Opening & ending skip timestamps from `/api/v1/episodes/{id}/skip-times`.
+class EpisodeSkipTimes {
+  const EpisodeSkipTimes({
+    this.op,
+    this.ed,
+    this.isEstimated = false,
+  });
+
+  final SkipWindow? op;
+  final SkipWindow? ed;
+  final bool isEstimated;
+
+  bool get hasAny => op != null || ed != null;
+
+  factory EpisodeSkipTimes.fromJson(Map<String, dynamic> json) {
+    final op = SkipWindow.fromDynamic(json['op'] ?? json['opening']);
+    final ed = SkipWindow.fromDynamic(json['ed'] ?? json['ending'] ?? json['outro']);
+    return EpisodeSkipTimes(op: op, ed: ed, isEstimated: false);
+  }
 }
 
 /// Home screen aggregate data containing all AnimeLovers catalog sections.
@@ -95,7 +163,7 @@ class HomeData {
   final List<CompletedAnimeItem> recommendations;
 }
 
-/// Series card from `/api/v1/series/ongoing`.
+/// Series card from `/api/v1/series/ongoing` or `/api/v1/series?status=Ongoing`.
 class OngoingAnimeItem {
   const OngoingAnimeItem({
     required this.animeId,
@@ -104,6 +172,10 @@ class OngoingAnimeItem {
     this.episodes,
     this.releaseDay,
     this.latestReleaseDate,
+    this.updatedAt,
+    this.type,
+    this.score,
+    this.genres = const <GenreItem>[],
   });
 
   final String animeId;
@@ -112,19 +184,38 @@ class OngoingAnimeItem {
   final String? episodes;
   final String? releaseDay;
   final String? latestReleaseDate;
+  final DateTime? updatedAt;
+  final String? type;
+  final String? score;
+  final List<GenreItem> genres;
+
+  AnimeContentType get contentType => detectContentType(
+        type: type,
+        genres: genres.map((g) => g.title),
+        title: title,
+        animeId: animeId,
+      );
 
   factory OngoingAnimeItem.fromJson(Map<String, dynamic> json) {
+    final lastUp = readNullableString(
+      json,
+      'last_up',
+      aliases: const <String>['latestReleaseDate', 'lastReleaseDate'],
+    );
+    final updated = json['updated'] ?? json['time_update'];
+    // Only derive a weekday label from a real timestamp (never from "Baru di Upload").
+    final updatedAt = parseUnixTimestamp(updated);
     return OngoingAnimeItem(
       animeId: _slugFrom(json),
       title: readString(json, 'judul', aliases: const <String>['title']),
       poster: readString(json, 'cover', aliases: const <String>['poster']),
       episodes: _episodeCountFrom(json),
-      releaseDay: null,
-      latestReleaseDate: readNullableString(
-        json,
-        'last_up',
-        aliases: const <String>['latestReleaseDate', 'lastReleaseDate'],
-      ),
+      releaseDay: updatedAt != null ? indonesianDayLabel(updatedAt) : null,
+      latestReleaseDate: _cleanMeta(lastUp) ?? formatAnimeVerseTimestamp(updated),
+      updatedAt: updatedAt,
+      type: _cleanMeta(readNullableString(json, 'type')),
+      score: _cleanMeta(readNullableString(json, 'score')),
+      genres: _genresFrom(json),
     );
   }
 }
@@ -138,6 +229,11 @@ class CompletedAnimeItem {
     this.episodes,
     this.score,
     this.lastReleaseDate,
+    this.type,
+    this.status,
+    this.rilis,
+    this.genres = const <GenreItem>[],
+    this.updatedAt,
   });
 
   final String animeId;
@@ -146,21 +242,43 @@ class CompletedAnimeItem {
   final String? episodes;
   final String? score;
   final String? lastReleaseDate;
+  final String? type;
+  final String? status;
+  final String? rilis;
+  final List<GenreItem> genres;
+  final DateTime? updatedAt;
+
+  AnimeContentType get contentType => detectContentType(
+        type: type,
+        genres: genres.map((g) => g.title),
+        title: title,
+        animeId: animeId,
+      );
 
   factory CompletedAnimeItem.fromJson(Map<String, dynamic> json) {
+    final updated = json['updated'] ?? json['time_update'];
     return CompletedAnimeItem(
       animeId: _slugFrom(json),
       title: readString(json, 'judul', aliases: const <String>['title']),
       poster: readString(json, 'cover', aliases: const <String>['poster']),
       episodes: _episodeCountFrom(json),
-      score: readNullableString(json, 'score'),
-      lastReleaseDate: readNullableString(
-        json,
-        'last_up',
-        aliases: const <String>['latestReleaseDate', 'lastReleaseDate'],
-      ) ??
-          readNullableString(json, 'rilis') ??
-          formatAnimeVerseTimestamp(json['updated']),
+      score: _cleanMeta(readNullableString(json, 'score')),
+      lastReleaseDate: _cleanMeta(
+            readNullableString(
+              json,
+              'last_up',
+              aliases: const <String>['latestReleaseDate', 'lastReleaseDate'],
+            ),
+          ) ??
+          _cleanMeta(readNullableString(json, 'rilis')) ??
+          formatAnimeVerseTimestamp(updated),
+      type: _cleanMeta(readNullableString(json, 'type')),
+      status: _cleanMeta(readNullableString(json, 'status')),
+      rilis: _cleanMeta(
+        readNullableString(json, 'rilis', aliases: const <String>['aired']),
+      ),
+      genres: _genresFrom(json),
+      updatedAt: parseUnixTimestamp(updated),
     );
   }
 }
@@ -259,6 +377,7 @@ class SearchAnimeItem {
     this.genres = const <GenreItem>[],
     this.type,
     this.rilis,
+    this.updatedAt,
   });
 
   final String animeId;
@@ -270,18 +389,34 @@ class SearchAnimeItem {
   final List<GenreItem> genres;
   final String? type;
   final String? rilis;
+  final DateTime? updatedAt;
+
+  AnimeContentType get contentType => detectContentType(
+        type: type,
+        genres: genres.map((g) => g.title),
+        title: title,
+        animeId: animeId,
+      );
+
+  double get scoreValue => double.tryParse((score ?? '').trim()) ?? 0.0;
+  int? get releaseYear => parseReleaseYear(rilis);
+  String? get releaseSeason => parseReleaseSeason(rilis);
+  DateTime? get releaseDate => parseReleaseDate(rilis) ?? updatedAt;
 
   factory SearchAnimeItem.fromJson(Map<String, dynamic> json) {
     return SearchAnimeItem(
       animeId: _slugFrom(json),
       title: readString(json, 'judul', aliases: const <String>['title']),
       poster: readString(json, 'cover', aliases: const <String>['poster']),
-      status: readNullableString(json, 'status'),
-      score: readNullableString(json, 'score'),
+      status: _cleanMeta(readNullableString(json, 'status')),
+      score: _cleanMeta(readNullableString(json, 'score')),
       episodes: _episodeCountFrom(json),
       genres: _genresFrom(json),
-      type: readNullableString(json, 'type'),
-      rilis: readNullableString(json, 'rilis', aliases: const <String>['aired']),
+      type: _cleanMeta(readNullableString(json, 'type')),
+      rilis: _cleanMeta(
+        readNullableString(json, 'rilis', aliases: const <String>['aired']),
+      ),
+      updatedAt: parseUnixTimestamp(json['updated'] ?? json['time_update']),
     );
   }
 }
@@ -399,6 +534,13 @@ class AnimeDetail {
   /// Joined synopsis text separated by blank lines.
   String get synopsisText => synopsisParagraphs.join('\n\n');
 
+  AnimeContentType get contentType => detectContentType(
+        type: type,
+        genres: genres.map((g) => g.title),
+        title: title,
+        animeId: animeId,
+      );
+
   factory AnimeDetail.fromJson(
     Map<String, dynamic> json, {
     String fallbackAnimeId = '',
@@ -436,10 +578,10 @@ class AnimeDetail {
         'titleAlt',
         aliases: const <String>['japanese'],
       ),
-      score: readNullableString(json, 'score'),
-      producers: readNullableString(json, 'studio'),
-      type: readNullableString(json, 'type'),
-      status: readNullableString(json, 'status'),
+      score: _cleanMeta(readNullableString(json, 'score')),
+      producers: _cleanMeta(readNullableString(json, 'studio')),
+      type: _cleanMeta(readNullableString(json, 'type')),
+      status: _cleanMeta(readNullableString(json, 'status')),
       episodes: totalEpisodes,
       duration: readNullableString(json, 'duration'),
       aired: readNullableString(json, 'rilis', aliases: const <String>['aired']),
@@ -477,7 +619,7 @@ class ServerQualityGroup {
   final List<ServerMirror> serverList;
 }
 
-/// External download mirror link.
+/// External/direct download mirror link.
 class DownloadMirror {
   const DownloadMirror({
     required this.title,
@@ -488,7 +630,7 @@ class DownloadMirror {
   final String url;
 }
 
-/// Download quality group (e.g. `720p`) with mirror links.
+/// Download quality group (e.g. `720p`) with mirror links ordered by priority.
 class DownloadQualityGroup {
   const DownloadQualityGroup({
     required this.title,
@@ -509,6 +651,8 @@ class EpisodeDetail {
     required this.animeId,
     this.releaseTime,
     required this.defaultStreamingUrl,
+    this.defaultQualityTitle,
+    this.defaultServerIndex = 0,
     required this.hasPrevEpisode,
     this.prevEpisode,
     required this.hasNextEpisode,
@@ -526,6 +670,8 @@ class EpisodeDetail {
   final String animeId;
   final String? releaseTime;
   final String defaultStreamingUrl;
+  final String? defaultQualityTitle;
+  final int defaultServerIndex;
   final bool hasPrevEpisode;
   final EpisodeItem? prevEpisode;
   final bool hasNextEpisode;
@@ -540,19 +686,67 @@ class EpisodeDetail {
   /// Compact display label formatted as `"Episode N"` when extractable.
   String get normalizedLabel => normalizeEpisodeLabel(title, episodeId);
 
-  /// Provider display name for the `provide` code returned by the API.
-  static String providerName(dynamic provide) {
-    switch (provide?.toString()) {
-      case '871':
-        return 'AnimeKita';
-      case '15':
-        return 'SJKT';
-      case '11':
-      case '99':
-        return 'Pixeldrain';
+  AnimeContentType get contentType => detectContentType(
+        type: type,
+        genres: genres.map((g) => g.title),
+        title: title,
+        animeId: animeId,
+      );
+
+  /// Priority ranking for streaming/download providers (lower is better).
+  static int providerRank(int provider) {
+    switch (provider) {
+      case 871:
+        return 0;
+      case 15:
+        return 1;
+      case 11:
+        return 2;
+      case 99:
+        return 3;
       default:
-        return provide == null ? 'Server' : 'Server $provide';
+        return 4;
     }
+  }
+
+  /// Default priority ranking for video resolutions (lower is preferred).
+  static int resolutionRank(String reso) {
+    switch (reso.toLowerCase()) {
+      case '720p':
+        return 0;
+      case '1080p':
+        return 1;
+      case '480p':
+        return 2;
+      case '360p':
+        return 3;
+      default:
+        return 4;
+    }
+  }
+
+  /// Finds the best matching quality group for [preferredResolution] (e.g. `'720p'`).
+  ServerQualityGroup? findBestQualityGroup(String preferredResolution) {
+    if (serverQualities.isEmpty) return null;
+    final pref = preferredResolution.trim().toLowerCase();
+    for (final group in serverQualities) {
+      if (group.title.trim().toLowerCase() == pref) return group;
+    }
+    final sorted = List<ServerQualityGroup>.from(serverQualities)
+      ..sort((a, b) => resolutionRank(a.title).compareTo(resolutionRank(b.title)));
+    return sorted.first;
+  }
+
+  /// Finds the best matching download quality group ordered with optimal servers first.
+  DownloadQualityGroup? findBestDownloadGroup(String preferredResolution) {
+    if (downloadQualities.isEmpty) return null;
+    final pref = preferredResolution.trim().toLowerCase();
+    for (final group in downloadQualities) {
+      if (group.title.trim().toLowerCase() == pref) return group;
+    }
+    final sorted = List<DownloadQualityGroup>.from(downloadQualities)
+      ..sort((a, b) => resolutionRank(a.title).compareTo(resolutionRank(b.title)));
+    return sorted.first;
   }
 
   /// Builds the player payload from `/api/v1/episodes/{id}` plus the parent
@@ -591,36 +785,55 @@ class EpisodeDetail {
       final group = asJsonMap(groupRaw);
       final reso = readString(group, 'reso');
       final videos = readList(group, 'video_data');
-      final mirrors = <ServerMirror>[];
-      final downloads = <DownloadMirror>[];
+      final entries = <({int rank, int code, String rawUrl, String playUrl})>[];
       for (final videoRaw in videos) {
         final video = asJsonMap(videoRaw);
         final url = readString(video, 'data');
         if (url.isEmpty) continue;
         final provide = video['provide'] ?? group['provide'];
-        final name = providerName(provide);
-        mirrors.add(
-          ServerMirror(title: name, serverId: _playbackUrl(url)),
-        );
-        downloads.add(DownloadMirror(title: name, url: url));
         final providerCode = int.tryParse(provide?.toString() ?? '') ?? 0;
+        final rank = providerRank(providerCode);
+        final playUrl = _playbackUrl(url);
+        entries.add((
+          rank: rank,
+          code: providerCode,
+          rawUrl: url,
+          playUrl: playUrl,
+        ));
         candidates.add((
           reso: reso,
-          providerRank: _providerRank(providerCode),
+          providerRank: rank,
           provider: providerCode,
-          url: _playbackUrl(url),
+          url: playUrl,
         ));
       }
-      if (mirrors.isNotEmpty) {
+      if (entries.isNotEmpty) {
+        // Order mirrors by provider priority so Server 1 is always optimal.
+        entries.sort((a, b) {
+          final rankCmp = a.rank.compareTo(b.rank);
+          if (rankCmp != 0) return rankCmp;
+          return a.code.compareTo(b.code);
+        });
+        final mirrors = <ServerMirror>[];
+        final downloads = <DownloadMirror>[];
+        for (var i = 0; i < entries.length; i++) {
+          final labelName = 'Server ${i + 1}';
+          mirrors.add(
+            ServerMirror(title: labelName, serverId: entries[i].playUrl),
+          );
+          downloads.add(
+            DownloadMirror(title: labelName, url: entries[i].rawUrl),
+          );
+        }
         serverQualities.add(
           ServerQualityGroup(
-            title: reso.isEmpty ? 'Default' : reso,
+            title: reso.isEmpty ? 'Auto' : reso,
             serverList: List<ServerMirror>.unmodifiable(mirrors),
           ),
         );
         downloadQualities.add(
           DownloadQualityGroup(
-            title: reso.isEmpty ? 'Default' : reso,
+            title: reso.isEmpty ? 'Auto' : reso,
             urls: List<DownloadMirror>.unmodifiable(downloads),
           ),
         );
@@ -629,7 +842,7 @@ class EpisodeDetail {
 
     candidates.sort((a, b) {
       final resoCompare =
-          _resolutionRank(a.reso).compareTo(_resolutionRank(b.reso));
+          resolutionRank(a.reso).compareTo(resolutionRank(b.reso));
       if (resoCompare != 0) return resoCompare;
       final providerCompare = a.providerRank.compareTo(b.providerRank);
       if (providerCompare != 0) return providerCompare;
@@ -637,6 +850,9 @@ class EpisodeDetail {
     });
 
     final defaultUrl = candidates.isEmpty ? '' : candidates.first.url;
+    final defaultQuality = candidates.isEmpty
+        ? (serverQualities.isEmpty ? null : serverQualities.first.title)
+        : (candidates.first.reso.isEmpty ? 'Auto' : candidates.first.reso);
 
     EpisodeItem? prev;
     EpisodeItem? next;
@@ -659,6 +875,8 @@ class EpisodeDetail {
       animeId: series.animeId,
       releaseTime: formatAnimeVerseTimestamp(episodeJson['time_update']),
       defaultStreamingUrl: defaultUrl,
+      defaultQualityTitle: defaultQuality,
+      defaultServerIndex: 0,
       hasPrevEpisode: prev != null,
       prevEpisode: prev,
       hasNextEpisode: next != null,
@@ -687,35 +905,5 @@ class EpisodeDetail {
       return '${uri.scheme}://${uri.host}$port${uri.path}';
     }
     return uri.replace(queryParameters: params).toString();
-  }
-
-  static int _providerRank(int provider) {
-    switch (provider) {
-      case 871:
-        return 0;
-      case 15:
-        return 1;
-      case 11:
-        return 2;
-      case 99:
-        return 3;
-      default:
-        return 4;
-    }
-  }
-
-  static int _resolutionRank(String reso) {
-    switch (reso.toLowerCase()) {
-      case '720p':
-        return 0;
-      case '1080p':
-        return 1;
-      case '480p':
-        return 2;
-      case '360p':
-        return 3;
-      default:
-        return 4;
-    }
   }
 }

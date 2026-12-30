@@ -48,11 +48,44 @@ class _FakeAnimeRepository extends AnimeRepository {
       ],
       recommendations: [
         CompletedAnimeItem(
-          animeId: 'wotaku',
+          animeId: 'rec-1',
           title: 'Wotaku ni Koi wa Muzukashii',
           poster: '',
           episodes: '11',
           score: '8.00',
+        ),
+        CompletedAnimeItem(
+          animeId: 'rec-2',
+          title: 'Horimiya',
+          poster: '',
+          episodes: '13',
+          score: '8.20',
+        ),
+        CompletedAnimeItem(
+          animeId: 'rec-3',
+          title: 'Kaguya-sama',
+          poster: '',
+          episodes: '12',
+          score: '8.50',
+        ),
+        CompletedAnimeItem(
+          animeId: 'rec-4',
+          title: 'Mob Psycho 100',
+          poster: '',
+          episodes: '12',
+          score: '8.60',
+        ),
+        CompletedAnimeItem(
+          animeId: 'rec-5',
+          title: 'Vinland Saga',
+          poster: '',
+          episodes: '24',
+          score: '8.80',
+        ),
+        CompletedAnimeItem(
+          animeId: 'rec-6',
+          title: 'Should Not Render 6th',
+          poster: '',
         ),
       ],
     );
@@ -67,12 +100,18 @@ class _FakeAnimeRepository extends AnimeRepository {
   }
 
   @override
-  Future<PaginatedAnimeResult<SearchAnimeItem>> getCatalogList(
-    String category, {
+  Future<PaginatedAnimeResult<SearchAnimeItem>> browseAnime({
+    List<String> genres = const <String>[],
+    String? status,
+    String? format,
+    String? contentType,
+    int? year,
+    String? season,
+    String sort = 'latest_episode',
     int page = 1,
     bool forceRefresh = false,
   }) async {
-    final item = category == 'movie'
+    final item = format == 'Movie'
         ? const SearchAnimeItem(
             animeId: 'kimi-no-na-wa',
             title: 'Kimi no Na wa',
@@ -80,6 +119,7 @@ class _FakeAnimeRepository extends AnimeRepository {
             status: 'Completed',
             score: '8.80',
             type: 'Movie',
+            rilis: '26 Agustus 2016',
           )
         : const SearchAnimeItem(
             animeId: 'dandadan',
@@ -94,6 +134,22 @@ class _FakeAnimeRepository extends AnimeRepository {
       items: [item],
       pagination: PaginationInfo.fromPage(page, 1),
     );
+  }
+
+  @override
+  Future<List<CompletedAnimeItem>> getRecommendationsForAnime(
+    String animeId, {
+    int limit = 5,
+    bool forceRefresh = false,
+  }) async {
+    return const [
+      CompletedAnimeItem(
+        animeId: 'personal-1',
+        title: 'Steins;Gate 0',
+        poster: '',
+        score: '8.50',
+      ),
+    ];
   }
 }
 
@@ -123,26 +179,30 @@ void main() {
       expect(find.text('Sousou no Frieren'), findsOneWidget);
       expect(find.text('Beranda'), findsOneWidget);
       expect(find.text('Jelajah'), findsOneWidget);
-      expect(find.text('Film'), findsOneWidget);
+      expect(find.text('Movie'), findsOneWidget);
       expect(find.text('Pustaka'), findsOneWidget);
+      expect(find.text('Should Not Render 6th'), findsNothing);
 
-      // Tab 1: Jelajah (Katalog default = Trending)
+      // Tab 1: Jelajah (multi-filter catalog, no Katalog/Genre sub-tabs)
       await tester.tap(find.text('Jelajah'));
       await tester.pumpAndSettle();
-      expect(find.text('Katalog'), findsOneWidget);
-      expect(find.text('Genre'), findsOneWidget);
+      expect(find.text('Filter'), findsOneWidget);
       expect(find.text('DAN DA DAN'), findsOneWidget);
+      expect(find.text('Katalog'), findsNothing);
 
-      // Tab 2: Film
-      await tester.tap(find.text('Film').first);
+      // Tab 2: Movie
+      await tester.tap(find.text('Movie').first);
       await tester.pumpAndSettle();
       expect(find.text('Kimi no Na wa'), findsOneWidget);
 
-      // Tab 3: Pustaka
+      // Tab 3: Pustaka (3 tabs: Tonton, Riwayat, Download)
       await tester.tap(find.text('Pustaka'));
       await tester.pumpAndSettle();
-      expect(find.text('Daftar Tonton (0)'), findsOneWidget);
+      expect(find.text('Tonton (0)'), findsOneWidget);
       expect(find.text('Riwayat (0)'), findsOneWidget);
+      expect(find.text('Download (0)'), findsOneWidget);
+      expect(find.text('Anime'), findsOneWidget);
+      expect(find.text('Donghua'), findsOneWidget);
     });
 
     testWidgets('renders Pustaka bookmarks and watch history offline', (
@@ -158,6 +218,7 @@ void main() {
           title: 'Steins;Gate',
           poster: '',
           status: 'Completed',
+          contentType: 'anime',
           savedAt: DateTime(2026, 3, 1, 10, 0),
         ),
       );
@@ -168,6 +229,7 @@ void main() {
           animeId: 'steins-gate-sub-indo',
           animeTitle: 'Steins;Gate',
           poster: '',
+          contentType: 'anime',
           watchedAt: DateTime(2026, 3, 2, 20, 30),
         ),
       );
@@ -187,7 +249,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Daftar Tonton tab renders saved bookmark offline
-      expect(find.text('Daftar Tonton (1)'), findsOneWidget);
+      expect(find.text('Tonton (1)'), findsOneWidget);
       expect(find.text('Steins;Gate'), findsOneWidget);
 
       // Switch to Riwayat tab
@@ -310,7 +372,10 @@ void main() {
       expect(html, contains('<video'));
       expect(html, contains('playsinline'));
       expect(html, contains('controls'));
-      expect(html, contains('src="https://cdn.example.com/ep.mp4?a=1&amp;b=&quot;2&quot;"'));
+      expect(
+        html,
+        contains('src="https://cdn.example.com/ep.mp4?a=1&amp;b=&quot;2&quot;"'),
+      );
     });
   });
 }

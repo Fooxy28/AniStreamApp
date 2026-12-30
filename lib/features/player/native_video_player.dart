@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../core/network/animeverse_client.dart';
+import '../../core/storage/local_library_store.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/models/anime_models.dart';
 import 'player_device_controls.dart';
 
 /// Supported playback speed presets.
@@ -36,10 +39,23 @@ String formatVideoDuration(Duration duration) {
 
 enum _HudKind { brightness, volume }
 
+/// Controller passed into [NativeVideoPlayer] so parent (`PlayerScreen`) can
+/// detach the live [VideoPlayerController] for seamless mini-player handoff.
+class NativeVideoPlayerHandle {
+  VideoPlayerController? Function()? _detach;
+
+  VideoPlayerController? detachController() => _detach?.call();
+}
+
 /// Netflix-style native video player powered by `video_player` (Media3/ExoPlayer
-/// on Android) with custom overlay controls, swipe brightness/volume gestures,
-/// double-tap seek ±10s, screen lock, playback speed, and in-fullscreen server
-/// & episode controls.
+/// on Android) with:
+/// - network & offline local-file playback
+/// - live controller restore/handoff for minimized mini-player mode
+/// - notification-shade safe lifecycle (does NOT pause on `inactive`)
+/// - immediate tap-to-toggle overlay & faster 2.2s auto-hide
+/// - double-tap left/right seek working when overlay is active OR hidden
+/// - single top-right server/resolution chip (no bottom duplicate)
+/// - Skip Intro & Outro (API timestamps + optional smart estimation + auto-skip)
 class NativeVideoPlayer extends StatefulWidget {
   const NativeVideoPlayer({
     super.key,
@@ -53,9 +69,14 @@ class NativeVideoPlayer extends StatefulWidget {
     required this.onToggleFullscreen,
     required this.onBack,
     required this.onOpenServerPicker,
-    required this.onOpenBrowser,
+    this.isLocalFile = false,
+    this.existingController,
+    this.handle,
+    this.skipTimes,
+    this.settings = const AppSettings(),
     this.initialPosition,
     this.onPositionChanged,
+    this.onProgressReport,
     this.onPrevEpisode,
     this.onNextEpisode,
     this.onLockChanged,
@@ -68,14 +89,20 @@ class NativeVideoPlayer extends StatefulWidget {
   final bool isFullscreen;
   final bool hasPrevEpisode;
   final bool hasNextEpisode;
+  final bool isLocalFile;
+  final VideoPlayerController? existingController;
+  final NativeVideoPlayerHandle? handle;
+  final EpisodeSkipTimes? skipTimes;
+  final AppSettings settings;
   final Duration? initialPosition;
   final ValueChanged<Duration>? onPositionChanged;
+  final void Function(Duration position, Duration duration, bool reachedOutro)?
+      onProgressReport;
   final VoidCallback onToggleFullscreen;
   final VoidCallback onBack;
   final VoidCallback? onPrevEpisode;
   final VoidCallback? onNextEpisode;
   final VoidCallback onOpenServerPicker;
-  final VoidCallback onOpenBrowser;
   final ValueChanged<bool>? onLockChanged;
 
   @override
@@ -85,6 +112,7 @@ class NativeVideoPlayer extends StatefulWidget {
 class _NativeVideoPlayerState extends State<NativeVideoPlayer>
     with WidgetsBindingObserver {
   VideoPlayerController? _controller;
+  bool _controllerDetached = false;
   bool _isInitializing = true;
   String? _errorMessage;
 
@@ -108,27 +136,63 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
 
   bool _lastKeepScreenOn = false;
   int _lastReportedSecond = -1;
+  int _lastProgressPersistSecond = -1;
   int _initGeneration = 0;
+
+  // Skip Intro / Outro state.
+  bool _autoSkippedIntro = false;
+  bool _outroCountdownActive = false;
+  bool _outroCountdownCancelled = false;
+  int _outroCountdownSeconds = 3;
+  bool _reportedOutro = false;
 
   Timer? _hideControlsTimer;
   Timer? _hideUnlockTimer;
   Timer? _hideHudTimer;
   Timer? _hideSeekFeedbackTimer;
+  Timer? _outroTimer;
+
+  static const Duration _autoHideDuration = Duration(milliseconds: 2200);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.handle?._detach = _detachController;
     unawaited(_syncInitialDeviceLevels());
-    unawaited(_initializeController(widget.streamUrl, widget.initialPosition));
+
+    final existing = widget.existingController;
+    if (existing != null && existing.value.isInitialized) {
+      _attachExistingController(existing);
+    } else {
+      unawaited(
+        _initializeController(
+          widget.streamUrl,
+          widget.initialPosition,
+          isLocalFile: widget.isLocalFile,
+        ),
+      );
+    }
   }
 
   @override
   void didUpdateWidget(covariant NativeVideoPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.streamUrl != widget.streamUrl) {
+    if (oldWidget.handle != widget.handle) {
+      oldWidget.handle?._detach = null;
+      widget.handle?._detach = _detachController;
+    }
+    if (oldWidget.streamUrl != widget.streamUrl ||
+        oldWidget.isLocalFile != widget.isLocalFile) {
+      _autoSkippedIntro = false;
+      _reportedOutro = false;
+      _cancelOutroCountdown(resetCancelled: true);
       unawaited(
-        _initializeController(widget.streamUrl, widget.initialPosition),
+        _initializeController(
+          widget.streamUrl,
+          widget.initialPosition,
+          isLocalFile: widget.isLocalFile,
+        ),
       );
     }
   }
@@ -138,9 +202,11 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
 
+    // Only pause when the app genuinely enters background (`paused`/`detached`).
+    // Do NOT pause on `inactive` (notification shade / volume overlay).
     if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
+      _reportCurrentProgress();
       if (controller.value.isPlaying) {
         unawaited(controller.pause());
       }
@@ -148,22 +214,51 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
     }
   }
 
+  VideoPlayerController? _detachController() {
+    final controller = _controller;
+    if (controller == null) return null;
+    _reportCurrentProgress();
+    _controllerDetached = true;
+    controller.removeListener(_handleControllerUpdate);
+    _controller = null;
+    return controller;
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.handle?._detach = null;
     _hideControlsTimer?.cancel();
     _hideUnlockTimer?.cancel();
     _hideHudTimer?.cancel();
     _hideSeekFeedbackTimer?.cancel();
+    _outroTimer?.cancel();
+
     final controller = _controller;
     _controller = null;
-    if (controller != null) {
+    if (controller != null && !_controllerDetached) {
+      _reportProgressFrom(controller.value);
       controller.removeListener(_handleControllerUpdate);
       unawaited(controller.dispose());
     }
     unawaited(PlayerDeviceControls.setKeepScreenOn(false));
     unawaited(PlayerDeviceControls.resetBrightness());
     super.dispose();
+  }
+
+  void _attachExistingController(VideoPlayerController controller) {
+    _controllerDetached = false;
+    _controller = controller;
+    controller.addListener(_handleControllerUpdate);
+    _isInitializing = false;
+    _errorMessage = null;
+    _lastReportedSecond = -1;
+    _lastProgressPersistSecond = -1;
+    unawaited(controller.setPlaybackSpeed(_playbackSpeed));
+    if (!controller.value.isPlaying) {
+      unawaited(controller.play());
+    }
+    _scheduleHideControls();
   }
 
   Future<void> _syncInitialDeviceLevels() async {
@@ -176,9 +271,11 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
 
   Future<void> _initializeController(
     String url,
-    Duration? seekToPosition,
-  ) async {
+    Duration? seekToPosition, {
+    required bool isLocalFile,
+  }) async {
     final generation = ++_initGeneration;
+    _controllerDetached = false;
     final previous = _controller;
     _controller = null;
     if (previous != null) {
@@ -194,22 +291,35 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
       });
     }
 
-    final uri = Uri.tryParse(url.trim());
-    if (uri == null || !uri.hasScheme) {
-      if (!mounted || generation != _initGeneration) return;
-      setState(() {
-        _isInitializing = false;
-        _errorMessage = 'Tautan video tidak valid. Silakan pilih server lain.';
-      });
-      return;
+    final VideoPlayerController controller;
+    if (isLocalFile) {
+      final file = File(url);
+      if (!await file.exists()) {
+        if (!mounted || generation != _initGeneration) return;
+        setState(() {
+          _isInitializing = false;
+          _errorMessage = 'Berkas offline tidak ditemukan di perangkat.';
+        });
+        return;
+      }
+      controller = VideoPlayerController.file(file);
+    } else {
+      final uri = Uri.tryParse(url.trim());
+      if (uri == null || !uri.hasScheme) {
+        if (!mounted || generation != _initGeneration) return;
+        setState(() {
+          _isInitializing = false;
+          _errorMessage = 'Tautan video tidak valid. Silakan pilih server lain.';
+        });
+        return;
+      }
+      controller = VideoPlayerController.networkUrl(
+        uri,
+        httpHeaders: <String, String>{
+          'User-Agent': kAnimeVerseUserAgent,
+        },
+      );
     }
-
-    final controller = VideoPlayerController.networkUrl(
-      uri,
-      httpHeaders: <String, String>{
-        'User-Agent': kAnimeVerseUserAgent,
-      },
-    );
 
     try {
       await controller.initialize();
@@ -228,6 +338,7 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
       controller.addListener(_handleControllerUpdate);
       _controller = controller;
       _lastReportedSecond = -1;
+      _lastProgressPersistSecond = -1;
 
       setState(() {
         _isInitializing = false;
@@ -241,9 +352,128 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
       if (!mounted || generation != _initGeneration) return;
       setState(() {
         _isInitializing = false;
-        _errorMessage =
-            'Video gagal diputar dari server ini. Coba muat ulang atau pilih server lain.';
+        _errorMessage = isLocalFile
+            ? 'Gagal memutar berkas offline.'
+            : 'Video gagal diputar dari server ini. Coba muat ulang atau pilih server lain.';
       });
+    }
+  }
+
+  void _reportCurrentProgress() {
+    final controller = _controller;
+    if (controller == null) return;
+    _reportProgressFrom(controller.value);
+  }
+
+  void _reportProgressFrom(VideoPlayerValue value) {
+    if (!value.isInitialized || value.duration <= Duration.zero) return;
+    final inOutro = _isInOutroWindow(value.position, value.duration);
+    if (inOutro) _reportedOutro = true;
+    widget.onProgressReport?.call(
+      value.position,
+      value.duration,
+      _reportedOutro ||
+          (value.position.inMilliseconds / value.duration.inMilliseconds >=
+              kWatchedThresholdFraction),
+    );
+  }
+
+  bool _isInIntroWindow(Duration position, Duration duration) {
+    final posSec = position.inMilliseconds / 1000.0;
+    final op = widget.skipTimes?.op;
+    if (op != null) return op.contains(posSec);
+    if (widget.settings.useEstimatedSkipTimes &&
+        duration.inSeconds >= 300 &&
+        posSec >= 0 &&
+        posSec < 150) {
+      return true;
+    }
+    return false;
+  }
+
+  bool _isInOutroWindow(Duration position, Duration duration) {
+    if (duration <= Duration.zero) return false;
+    final posSec = position.inMilliseconds / 1000.0;
+    final durSec = duration.inMilliseconds / 1000.0;
+    final ed = widget.skipTimes?.ed;
+    if (ed != null) return ed.contains(posSec);
+    if (widget.settings.useEstimatedSkipTimes &&
+        durSec >= 300 &&
+        posSec >= durSec - 90 &&
+        posSec < durSec - 1) {
+      return true;
+    }
+    return false;
+  }
+
+  void _handleSkipIntro() {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    final op = widget.skipTimes?.op;
+    final target = op != null
+        ? Duration(milliseconds: (op.endSeconds * 1000).round())
+        : controller.value.position + const Duration(seconds: 85);
+    final duration = controller.value.duration;
+    final clamped =
+        duration > Duration.zero && target > duration ? duration : target;
+    unawaited(controller.seekTo(clamped));
+    _autoSkippedIntro = true;
+    widget.onPositionChanged?.call(clamped);
+    if (mounted) setState(() {});
+  }
+
+  void _handleSkipOutroOrNext() {
+    _cancelOutroCountdown(resetCancelled: true);
+    if (widget.hasNextEpisode && widget.onNextEpisode != null) {
+      _reportedOutro = true;
+      _reportCurrentProgress();
+      widget.onNextEpisode!.call();
+      return;
+    }
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    final dur = controller.value.duration;
+    if (dur > Duration.zero) {
+      _reportedOutro = true;
+      unawaited(controller.seekTo(dur));
+    }
+  }
+
+  void _startOutroCountdown() {
+    if (_outroCountdownActive ||
+        _outroCountdownCancelled ||
+        !widget.hasNextEpisode ||
+        widget.onNextEpisode == null) {
+      return;
+    }
+    _outroCountdownActive = true;
+    _outroCountdownSeconds = 3;
+    _outroTimer?.cancel();
+    _outroTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_outroCountdownSeconds <= 1) {
+        timer.cancel();
+        _outroCountdownActive = false;
+        _handleSkipOutroOrNext();
+      } else {
+        setState(() {
+          _outroCountdownSeconds--;
+        });
+      }
+    });
+    if (mounted) setState(() {});
+  }
+
+  void _cancelOutroCountdown({bool resetCancelled = false}) {
+    _outroTimer?.cancel();
+    _outroTimer = null;
+    if (_outroCountdownActive || resetCancelled) {
+      _outroCountdownActive = false;
+      _outroCountdownCancelled = !resetCancelled;
+      if (mounted) setState(() {});
     }
   }
 
@@ -266,6 +496,50 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
     if (currentSec != _lastReportedSecond) {
       _lastReportedSecond = currentSec;
       widget.onPositionChanged?.call(value.position);
+
+      // Persist progress every 5 seconds during playback.
+      if (currentSec - _lastProgressPersistSecond >= 5 ||
+          currentSec < _lastProgressPersistSecond) {
+        _lastProgressPersistSecond = currentSec;
+        _reportProgressFrom(value);
+      }
+
+      // Auto-skip intro (only for confirmed API `op` timestamps).
+      final apiOp = widget.skipTimes?.op;
+      if (widget.settings.autoSkipIntro &&
+          !_autoSkippedIntro &&
+          apiOp != null &&
+          apiOp.contains(value.position.inMilliseconds / 1000.0)) {
+        _handleSkipIntro();
+      }
+
+      // Outro detection + optional auto-skip outro / next episode.
+      final inOutro = _isInOutroWindow(value.position, value.duration);
+      if (inOutro) {
+        _reportedOutro = true;
+        if (widget.settings.autoSkipOutro &&
+            widget.hasNextEpisode &&
+            value.isPlaying) {
+          _startOutroCountdown();
+        }
+      } else if (_outroCountdownActive) {
+        _cancelOutroCountdown(resetCancelled: true);
+      }
+    }
+
+    // Auto-play next episode when current finishes.
+    if (value.isInitialized &&
+        value.duration > Duration.zero &&
+        value.position >= value.duration - const Duration(milliseconds: 400) &&
+        !value.isPlaying) {
+      _reportedOutro = true;
+      _reportProgressFrom(value);
+      if (widget.settings.autoPlayNextEpisode &&
+          widget.hasNextEpisode &&
+          !_outroCountdownActive &&
+          !_outroCountdownCancelled) {
+        _startOutroCountdown();
+      }
     }
 
     if (!_isScrubbing) {
@@ -283,7 +557,7 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
     _hideControlsTimer?.cancel();
     final isPlaying = _controller?.value.isPlaying ?? false;
     if (!isPlaying || _isScrubbing || _errorMessage != null) return;
-    _hideControlsTimer = Timer(const Duration(seconds: 4), () {
+    _hideControlsTimer = Timer(_autoHideDuration, () {
       if (!mounted || _isScrubbing) return;
       setState(() {
         _showControls = false;
@@ -298,7 +572,7 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
       });
       _hideUnlockTimer?.cancel();
       if (_showUnlockButton) {
-        _hideUnlockTimer = Timer(const Duration(seconds: 3), () {
+        _hideUnlockTimer = Timer(const Duration(seconds: 2), () {
           if (!mounted) return;
           setState(() {
             _showUnlockButton = false;
@@ -328,7 +602,7 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
     });
     widget.onLockChanged?.call(locked);
     if (locked) {
-      _hideUnlockTimer = Timer(const Duration(seconds: 3), () {
+      _hideUnlockTimer = Timer(const Duration(seconds: 2), () {
         if (!mounted) return;
         setState(() {
           _showUnlockButton = false;
@@ -344,6 +618,7 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
     if (controller == null || !controller.value.isInitialized) return;
     if (controller.value.isPlaying) {
       await controller.pause();
+      _reportProgressFrom(controller.value);
       _hideControlsTimer?.cancel();
       if (mounted) {
         setState(() {
@@ -372,11 +647,12 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
 
     if (showBadge) {
       _hideSeekFeedbackTimer?.cancel();
+      final sec = delta.inSeconds.abs();
       setState(() {
         _seekFeedbackRight = !delta.isNegative;
-        _seekFeedbackText = delta.isNegative ? '-10d' : '+10d';
+        _seekFeedbackText = delta.isNegative ? '-${sec}d' : '+${sec}d';
       });
-      _hideSeekFeedbackTimer = Timer(const Duration(milliseconds: 650), () {
+      _hideSeekFeedbackTimer = Timer(const Duration(milliseconds: 600), () {
         if (!mounted) return;
         setState(() {
           _seekFeedbackText = null;
@@ -390,10 +666,11 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
     if (_isLocked || _controller == null || !_controller!.value.isInitialized) {
       return;
     }
+    final seekSec = widget.settings.doubleTapSeekSeconds;
     final isRight = details.localPosition.dx >= constraints.maxWidth / 2;
     unawaited(
       _seekBy(
-        Duration(seconds: isRight ? 10 : -10),
+        Duration(seconds: isRight ? seekSec : -seekSec),
         showBadge: true,
       ),
     );
@@ -447,7 +724,7 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
   void _handleVerticalDragEnd(DragEndDetails details) {
     if (_activeHud == null) return;
     _hideHudTimer?.cancel();
-    _hideHudTimer = Timer(const Duration(milliseconds: 900), () {
+    _hideHudTimer = Timer(const Duration(milliseconds: 800), () {
       if (!mounted) return;
       setState(() {
         _activeHud = null;
@@ -535,7 +812,13 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
   }
 
   void _reload() {
-    unawaited(_initializeController(widget.streamUrl, widget.initialPosition));
+    unawaited(
+      _initializeController(
+        widget.streamUrl,
+        widget.initialPosition,
+        isLocalFile: widget.isLocalFile,
+      ),
+    );
   }
 
   @override
@@ -562,6 +845,16 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
           .clamp(0.0, 1.0);
     }
 
+    final showSkipIntro = initialized &&
+        !_isLocked &&
+        _errorMessage == null &&
+        _isInIntroWindow(rawPosition, duration);
+    final showSkipOutro = initialized &&
+        !_isLocked &&
+        _errorMessage == null &&
+        !showSkipIntro &&
+        _isInOutroWindow(rawPosition, duration);
+
     return LayoutBuilder(
       builder: (context, constraints) {
         return ColoredBox(
@@ -579,7 +872,8 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
                   ),
                 ),
 
-              // Gesture layer covering the video canvas.
+              // Gesture layer covering the entire video canvas.
+              // Works both when overlay is visible AND hidden.
               Positioned.fill(
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
@@ -665,27 +959,77 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
                   ),
                 ),
 
-              // Netflix-style controls overlay (unlocked).
+              // Controls overlay (unlocked). Gradient backdrop uses IgnorePointer
+              // so tapping/double-tapping empty areas always hits the gesture layer.
               if (!_isLocked && _errorMessage == null)
-                IgnorePointer(
-                  ignoring: !_showControls,
-                  child: AnimatedOpacity(
-                    opacity: _showControls ? 1 : 0,
-                    duration: const Duration(milliseconds: 220),
-                    child: _buildControlsOverlay(
-                      context: context,
-                      isPlaying: isPlaying,
-                      isBuffering: isBuffering || _isInitializing,
-                      displayedMillis: displayedMillis,
-                      maxMillis: maxMillis,
-                      bufferedFraction: bufferedFraction,
-                      duration: duration,
-                      initialized: initialized,
-                    ),
+                AnimatedOpacity(
+                  opacity: _showControls ? 1 : 0,
+                  duration: const Duration(milliseconds: 160),
+                  child: _buildControlsOverlay(
+                    context: context,
+                    interactive: _showControls,
+                    isPlaying: isPlaying,
+                    isBuffering: isBuffering || _isInitializing,
+                    displayedMillis: displayedMillis,
+                    maxMillis: maxMillis,
+                    bufferedFraction: bufferedFraction,
+                    duration: duration,
+                    initialized: initialized,
                   ),
                 ),
 
-              // Screen lock overlay (only shows a minimal floating unlock pill on tap).
+              // Floating Skip Intro button (top-left when controls visible so it never overlaps center/seek controls).
+              if (showSkipIntro)
+                Positioned(
+                  left: _showControls ? (widget.isFullscreen ? 20 : 10) : null,
+                  top: _showControls ? (widget.isFullscreen ? 62 : 10) : null,
+                  right: _showControls ? null : (widget.isFullscreen ? 20 : 10),
+                  bottom: _showControls ? null : (widget.isFullscreen ? 42 : 44),
+                  child: _SkipPillButton(
+                    label: widget.skipTimes?.op != null
+                        ? 'Lewati Intro'
+                        : 'Lewati Intro (+85d)',
+                    icon: Icons.skip_next_rounded,
+                    subtle: !_showControls,
+                    onTap: _handleSkipIntro,
+                  ),
+                ),
+
+              // Floating Skip Outro / Auto-next button.
+              if (showSkipOutro)
+                Positioned(
+                  left: _showControls ? (widget.isFullscreen ? 20 : 10) : null,
+                  top: _showControls ? (widget.isFullscreen ? 62 : 10) : null,
+                  right: _showControls ? null : (widget.isFullscreen ? 20 : 10),
+                  bottom: _showControls ? null : (widget.isFullscreen ? 42 : 44),
+                  child: _outroCountdownActive
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _SkipPillButton(
+                              label: 'Batal',
+                              icon: Icons.close_rounded,
+                              subtle: true,
+                              onTap: () => _cancelOutroCountdown(),
+                            ),
+                            const SizedBox(width: 8),
+                            _SkipPillButton(
+                              label: 'Ep. Berikutnya (${_outroCountdownSeconds}d)',
+                              icon: Icons.skip_next_rounded,
+                              onTap: _handleSkipOutroOrNext,
+                            ),
+                          ],
+                        )
+                      : _SkipPillButton(
+                          label: widget.hasNextEpisode
+                              ? 'Episode Berikutnya'
+                              : 'Lewati Outro',
+                          icon: Icons.skip_next_rounded,
+                          onTap: _handleSkipOutroOrNext,
+                        ),
+                ),
+
+              // Screen lock overlay.
               if (_isLocked && _showUnlockButton && _errorMessage == null)
                 Align(
                   alignment: Alignment.bottomCenter,
@@ -733,7 +1077,7 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
                   ),
                 ),
 
-              // Error overlay.
+              // Error overlay (no "Buka di Browser" button).
               if (_errorMessage != null) _buildErrorOverlay(context),
             ],
           ),
@@ -744,6 +1088,7 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
 
   Widget _buildControlsOverlay({
     required BuildContext context,
+    required bool interactive,
     required bool isPlaying,
     required bool isBuffering,
     required double displayedMillis,
@@ -754,27 +1099,36 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
   }) {
     final horizontalPad = widget.isFullscreen ? 20.0 : 12.0;
 
-    return Container(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: <Color>[
-            Color(0xCC000000),
-            Color(0x33000000),
-            Color(0x33000000),
-            Color(0xD9000000),
-          ],
-          stops: <double>[0.0, 0.25, 0.72, 1.0],
+    return Stack(
+      children: [
+        // Non-blocking gradient backdrop.
+        const Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: <Color>[
+                    Color(0xCC000000),
+                    Color(0x22000000),
+                    Color(0x22000000),
+                    Color(0xD9000000),
+                  ],
+                  stops: <double>[0.0, 0.25, 0.72, 1.0],
+                ),
+              ),
+            ),
+          ),
         ),
-      ),
-      child: Stack(
-        children: [
-          // Top bar: Back + Title/Episode (in fullscreen) + Server/Quality chip.
-          Positioned(
-            top: widget.isFullscreen ? 10 : 6,
-            left: horizontalPad,
-            right: horizontalPad,
+
+        // Top bar: Back + Title/Episode (in fullscreen) + single Server/Quality chip.
+        Positioned(
+          top: widget.isFullscreen ? 10 : 6,
+          left: horizontalPad,
+          right: horizontalPad,
+          child: IgnorePointer(
+            ignoring: !interactive,
             child: Row(
               children: [
                 if (widget.isFullscreen) ...[
@@ -820,86 +1174,107 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
                   const SizedBox(width: 10),
                 ] else
                   const Spacer(),
-                Material(
-                  color: Colors.black.withValues(alpha: 0.55),
-                  borderRadius: AppRadii.borderSm,
-                  child: InkWell(
-                    onTap: () {
-                      _hideControlsTimer?.cancel();
-                      widget.onOpenServerPicker();
-                    },
+                if (!widget.isLocalFile)
+                  Material(
+                    color: Colors.black.withValues(alpha: 0.55),
                     borderRadius: AppRadii.borderSm,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: AppRadii.borderSm,
-                        border: Border.all(color: Colors.white24),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.tune_rounded,
-                            color: Colors.white,
-                            size: 14,
-                          ),
-                          const SizedBox(width: 5),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 130),
-                            child: Text(
-                              widget.activeServerLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
+                    child: InkWell(
+                      onTap: () {
+                        _hideControlsTimer?.cancel();
+                        widget.onOpenServerPicker();
+                      },
+                      borderRadius: AppRadii.borderSm,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: AppRadii.borderSm,
+                          border: Border.all(color: Colors.white24),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.tune_rounded,
+                              color: Colors.white,
+                              size: 14,
+                            ),
+                            const SizedBox(width: 5),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 130),
+                              child: Text(
+                                widget.activeServerLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      borderRadius: AppRadii.borderSm,
+                      border: Border.all(color: const Color(0xFF4CAF50)),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.offline_pin_rounded,
+                          color: Color(0xFF4CAF50),
+                          size: 14,
+                        ),
+                        SizedBox(width: 4),
+                        Text(
+                          'Offline',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
               ],
             ),
           ),
+        ),
 
-          // Center playback row: Prev | -10s | Play/Pause | +10s | Next.
-          Center(
+        // Center playback row: Prev | Play/Pause | Next (skip buttons removed — use double-tap).
+        Center(
+          child: IgnorePointer(
+            ignoring: !interactive,
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 _CenterControlButton(
                   icon: Icons.skip_previous_rounded,
                   tooltip: 'Episode sebelumnya',
-                  size: widget.isFullscreen ? 34 : 26,
+                  size: widget.isFullscreen ? 38 : 30,
                   onTap: widget.hasPrevEpisode ? widget.onPrevEpisode : null,
                 ),
-                SizedBox(width: widget.isFullscreen ? 26 : 14),
-                _CenterControlButton(
-                  icon: Icons.replay_10_rounded,
-                  tooltip: 'Mundur 10 detik',
-                  size: widget.isFullscreen ? 34 : 26,
-                  onTap: initialized
-                      ? () => unawaited(
-                            _seekBy(
-                              const Duration(seconds: -10),
-                              showBadge: true,
-                            ),
-                          )
-                      : null,
-                ),
-                SizedBox(width: widget.isFullscreen ? 26 : 14),
+                SizedBox(width: widget.isFullscreen ? 34 : 22),
                 SizedBox(
                   width: widget.isFullscreen ? 68 : 54,
                   height: widget.isFullscreen ? 68 : 54,
                   child: Material(
-                    color: Colors.black.withValues(alpha: 0.45),
+                    color: Colors.black.withValues(alpha: 0.48),
                     shape: const CircleBorder(
                       side: BorderSide(color: Colors.white30, width: 1.2),
                     ),
@@ -929,36 +1304,25 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
                     ),
                   ),
                 ),
-                SizedBox(width: widget.isFullscreen ? 26 : 14),
-                _CenterControlButton(
-                  icon: Icons.forward_10_rounded,
-                  tooltip: 'Maju 10 detik',
-                  size: widget.isFullscreen ? 34 : 26,
-                  onTap: initialized
-                      ? () => unawaited(
-                            _seekBy(
-                              const Duration(seconds: 10),
-                              showBadge: true,
-                            ),
-                          )
-                      : null,
-                ),
-                SizedBox(width: widget.isFullscreen ? 26 : 14),
+                SizedBox(width: widget.isFullscreen ? 34 : 22),
                 _CenterControlButton(
                   icon: Icons.skip_next_rounded,
                   tooltip: 'Episode berikutnya',
-                  size: widget.isFullscreen ? 34 : 26,
+                  size: widget.isFullscreen ? 38 : 30,
                   onTap: widget.hasNextEpisode ? widget.onNextEpisode : null,
                 ),
               ],
             ),
           ),
+        ),
 
-          // Bottom bar: timeline seek bar + Lock, Speed, Server, Fullscreen.
-          Positioned(
-            left: horizontalPad,
-            right: horizontalPad,
-            bottom: widget.isFullscreen ? 12 : 4,
+        // Bottom bar: timeline seek bar + Lock, Speed, Fullscreen (no duplicate server button).
+        Positioned(
+          left: horizontalPad,
+          right: horizontalPad,
+          bottom: widget.isFullscreen ? 12 : 4,
+          child: IgnorePointer(
+            ignoring: !interactive,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -979,7 +1343,6 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
                       child: Stack(
                         alignment: Alignment.center,
                         children: [
-                          // Buffered range track.
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 10),
                             child: ClipRRect(
@@ -1073,16 +1436,6 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
                       tooltip: 'Kecepatan putar',
                       onTap: _showSpeedPicker,
                     ),
-                    const SizedBox(width: 6),
-                    _BottomActionButton(
-                      icon: Icons.dns_outlined,
-                      label: widget.isFullscreen ? 'Resolusi & Server' : null,
-                      tooltip: 'Pilih resolusi & server',
-                      onTap: () {
-                        _hideControlsTimer?.cancel();
-                        widget.onOpenServerPicker();
-                      },
-                    ),
                     const Spacer(),
                     IconButton(
                       tooltip: widget.isFullscreen
@@ -1102,8 +1455,8 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
               ],
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -1151,35 +1504,75 @@ class _NativeVideoPlayerState extends State<NativeVideoPlayer>
                   icon: const Icon(Icons.refresh_rounded, size: 16),
                   label: const Text('Muat Ulang'),
                 ),
-                OutlinedButton.icon(
-                  onPressed: widget.onOpenServerPicker,
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
+                if (!widget.isLocalFile)
+                  OutlinedButton.icon(
+                    onPressed: widget.onOpenServerPicker,
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    icon: const Icon(Icons.dns_outlined, size: 16),
+                    label: const Text('Pilih Server Lain'),
                   ),
-                  icon: const Icon(Icons.dns_outlined, size: 16),
-                  label: const Text('Pilih Server Lain'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: widget.onOpenBrowser,
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  icon: const Icon(Icons.open_in_browser_rounded, size: 16),
-                  label: const Text('Buka di Browser'),
-                ),
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SkipPillButton extends StatelessWidget {
+  const _SkipPillButton({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+    this.subtle = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool subtle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: subtle
+          ? Colors.black.withValues(alpha: 0.72)
+          : AppColors.accent.withValues(alpha: 0.92),
+      borderRadius: AppRadii.borderSm,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: AppRadii.borderSm,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: AppRadii.borderSm,
+            border: Border.all(
+              color: subtle ? Colors.white30 : Colors.white24,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(icon, color: Colors.white, size: 16),
+            ],
+          ),
         ),
       ),
     );

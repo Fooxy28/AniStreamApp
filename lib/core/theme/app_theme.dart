@@ -16,7 +16,9 @@ abstract final class AppRadii {
 
 /// Dark-only Material 3 theme for AniStreamApp.
 abstract final class AppTheme {
-  static ThemeData get darkTheme {
+  static final ThemeData darkTheme = _buildDarkTheme();
+
+  static ThemeData _buildDarkTheme() {
     final baseBody = GoogleFonts.plusJakartaSansTextTheme(
       ThemeData.dark().textTheme,
     );

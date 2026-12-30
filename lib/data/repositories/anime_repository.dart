@@ -1,6 +1,7 @@
 import '../../core/network/animeverse_client.dart';
 import '../../core/network/api_exception.dart';
 import '../../core/network/memory_ttl_cache.dart';
+import '../../core/utils/anime_text_utils.dart';
 import '../../core/utils/defensive_json.dart';
 import '../models/anime_models.dart';
 
@@ -8,7 +9,8 @@ import '../models/anime_models.dart';
 ///
 /// All calls go through [AnimeVerseClient] which handles the X25519 handshake
 /// and AES-256-CBC `Salted__` transport encryption. A 5-minute in-memory TTL
-/// cache keeps catalog/detail responses fast and reduces handshake traffic.
+/// cache plus in-flight request deduplication keeps catalog/detail responses
+/// fast and lightweight.
 class AnimeRepository {
   AnimeRepository({
     required this.client,
@@ -28,6 +30,9 @@ class AnimeRepository {
 
   /// In-memory index of genres observed across series payloads (`genreId` -> display title).
   final Map<String, String> _discoveredGenres = <String, String>{};
+
+  /// In-flight request deduplication keyed by cache key.
+  final Map<String, Future<dynamic>> _inFlight = <String, Future<dynamic>>{};
 
   /// Fetches all four Home sections in parallel:
   /// ongoing, trending, movie, and recommendation.
@@ -110,6 +115,141 @@ class AnimeRepository {
     );
   }
 
+  /// Fetches ongoing anime released within the last 7 days using
+  /// `/api/v1/series?status=Ongoing&sort=desc` (which includes exact `updated`
+  /// Unix timestamps for reliable day-by-day grouping).
+  Future<List<OngoingAnimeItem>> getOngoingLastWeek({
+    bool forceRefresh = false,
+    DateTime? now,
+  }) {
+    return cached(
+      key: 'av:ongoing_week',
+      forceRefresh: forceRefresh,
+      loader: () async {
+        final refNow = now ?? DateTime.now();
+        final todayStart = DateTime(refNow.year, refNow.month, refNow.day);
+        final cutoff = todayStart.subtract(const Duration(days: 6));
+        final collected = <OngoingAnimeItem>[];
+        final seenIds = <String>{};
+
+        for (var page = 1; page <= 12; page++) {
+          final raw = await _fetchList(
+            '/api/v1/series',
+            query: <String, dynamic>{
+              'status': 'Ongoing',
+              'sort': 'desc',
+              'page': page,
+            },
+          );
+          if (raw.isEmpty) break;
+
+          var sawOlderThanCutoff = false;
+          for (final entry in raw) {
+            final item = OngoingAnimeItem.fromJson(entry);
+            if (item.animeId.isEmpty || !seenIds.add(item.animeId)) continue;
+            final updatedAt = item.updatedAt;
+            if (updatedAt != null) {
+              final day = DateTime(
+                updatedAt.year,
+                updatedAt.month,
+                updatedAt.day,
+              );
+              if (day.isBefore(cutoff)) {
+                sawOlderThanCutoff = true;
+                continue;
+              }
+            }
+            collected.add(item);
+          }
+
+          if (sawOlderThanCutoff || raw.length < pageSize) break;
+        }
+
+        // If the backend has no ongoing releases in the last 7 calendar days,
+        // still return page 1 items so the user never sees a blank page.
+        if (collected.isEmpty) {
+          final fallback = await _fetchList(
+            '/api/v1/series',
+            query: const <String, dynamic>{
+              'status': 'Ongoing',
+              'sort': 'desc',
+              'page': 1,
+            },
+          );
+          return fallback
+              .map(OngoingAnimeItem.fromJson)
+              .where((item) => item.animeId.isNotEmpty)
+              .toList(growable: false);
+        }
+
+        collected.sort((a, b) {
+          final da = a.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+          final db = b.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+          return db.compareTo(da);
+        });
+        return List<OngoingAnimeItem>.unmodifiable(collected);
+      },
+    );
+  }
+
+  /// Fetches Top 30 trending anime. Since the backend caps `/series/trending`
+  /// at 20 items per call, supplements deduplicated high-rated/recent entries
+  /// from `/series/recommendation` and `/series?sort=desc`.
+  Future<List<SearchAnimeItem>> getTrendingTop30({
+    bool forceRefresh = false,
+  }) {
+    return cached(
+      key: 'av:trending:top30',
+      forceRefresh: forceRefresh,
+      loader: () async {
+        final seen = <String>{};
+        final items = <SearchAnimeItem>[];
+
+        void addAll(List<Map<String, dynamic>> raw) {
+          for (final entry in raw) {
+            if (items.length >= 30) return;
+            final item = SearchAnimeItem.fromJson(entry);
+            if (item.animeId.isNotEmpty && seen.add(item.animeId)) {
+              items.add(item);
+            }
+          }
+        }
+
+        final primary = await _fetchList(
+          '/api/v1/series/trending',
+          query: const <String, dynamic>{'page': 1},
+        );
+        addAll(primary);
+
+        if (items.length < 30) {
+          final page2 = await _fetchList(
+            '/api/v1/series/trending',
+            query: const <String, dynamic>{'page': 2},
+          );
+          addAll(page2);
+        }
+
+        if (items.length < 30) {
+          final extras = await Future.wait(<Future<List<Map<String, dynamic>>>>[
+            _fetchList(
+              '/api/v1/series/recommendation',
+              query: const <String, dynamic>{'page': 1},
+            ),
+            _fetchList(
+              '/api/v1/series',
+              query: const <String, dynamic>{'sort': 'desc', 'page': 1},
+            ),
+          ]);
+          for (final batch in extras) {
+            addAll(batch);
+          }
+        }
+
+        return List<SearchAnimeItem>.unmodifiable(items);
+      },
+    );
+  }
+
   /// Fetches paginated completed anime using `GET /api/v1/series?status=Completed`.
   Future<PaginatedAnimeResult<CompletedAnimeItem>> getCompleteAnime({
     int page = 1,
@@ -173,6 +313,277 @@ class AnimeRepository {
     );
   }
 
+  /// Fetches paginated movies from `/api/v1/series?type=Movie` (rich metadata:
+  /// score, release date, genres) with client-side filter/sort support.
+  Future<PaginatedAnimeResult<SearchAnimeItem>> getMovies({
+    String? genre,
+    int? year,
+    String sort = 'newest',
+    int page = 1,
+    bool forceRefresh = false,
+  }) {
+    return browseAnime(
+      genres: (genre != null && genre.trim().isNotEmpty)
+          ? <String>[genre.trim()]
+          : const <String>[],
+      format: 'Movie',
+      year: year,
+      sort: sort,
+      page: page,
+      forceRefresh: forceRefresh,
+    );
+  }
+
+  /// Flexible browse/filter query for Explore & Movie screens.
+  ///
+  /// Supported [sort] values:
+  /// `latest_episode`, `popular`, `rating`, `az`, `za`, `newest`, `oldest`.
+  Future<PaginatedAnimeResult<SearchAnimeItem>> browseAnime({
+    List<String> genres = const <String>[],
+    String? status,
+    String? format,
+    String? contentType, // 'anime' | 'donghua' | null
+    int? year,
+    String? season,
+    String sort = 'latest_episode',
+    int page = 1,
+    bool forceRefresh = false,
+  }) {
+    final safePage = page < 1 ? 1 : page;
+    final cleanGenres = genres
+        .map((g) => g.trim())
+        .where((g) => g.isNotEmpty)
+        .toList()
+      ..sort();
+    final cacheKey = 'av:browse:${cleanGenres.join(",")}|$status|$format|'
+        '$contentType|$year|$season|$sort|$safePage';
+
+    return cached(
+      key: cacheKey,
+      forceRefresh: forceRefresh,
+      loader: () async {
+        final useTrending = sort == 'popular' &&
+            cleanGenres.isEmpty &&
+            status == null &&
+            format == null &&
+            contentType == null &&
+            year == null &&
+            season == null;
+
+        if (useTrending) {
+          if (safePage > 1) {
+            return PaginatedAnimeResult<SearchAnimeItem>(
+              items: const <SearchAnimeItem>[],
+              pagination: PaginationInfo.fromPage(safePage, 0, pageSize: pageSize),
+            );
+          }
+          final top = await getTrendingTop30(forceRefresh: forceRefresh);
+          return PaginatedAnimeResult<SearchAnimeItem>(
+            items: top,
+            pagination: PaginationInfo(
+              currentPage: 1,
+              hasPrevPage: false,
+              hasNextPage: false,
+            ),
+          );
+        }
+
+        final query = <String, dynamic>{'page': safePage};
+        if (cleanGenres.isNotEmpty) {
+          query['genre'] = await _resolveGenreName(cleanGenres.first);
+        }
+        if (status != null && status.isNotEmpty) {
+          query['status'] = status;
+        }
+        if (contentType == 'donghua') {
+          query['type'] = 'Donghua';
+        } else if (format != null && format.isNotEmpty) {
+          query['type'] = format;
+        }
+        query['sort'] = sort == 'oldest' ? 'asc' : 'desc';
+
+        final raw = await _fetchList('/api/v1/series', query: query);
+        var items = raw
+            .map(SearchAnimeItem.fromJson)
+            .where((item) => item.animeId.isNotEmpty)
+            .toList();
+
+        // Client-side refinements for multi-genre, format+donghua, year, season.
+        items = _applyBrowseFilters(
+          items,
+          genres: cleanGenres,
+          format: format,
+          contentType: contentType,
+          year: year,
+          season: season,
+        );
+
+        _sortBrowseItems(items, sort);
+
+        return PaginatedAnimeResult<SearchAnimeItem>(
+          items: List<SearchAnimeItem>.unmodifiable(items),
+          pagination: PaginationInfo.fromPage(
+            safePage,
+            raw.length,
+            pageSize: pageSize,
+          ),
+        );
+      },
+    );
+  }
+
+  List<SearchAnimeItem> _applyBrowseFilters(
+    List<SearchAnimeItem> source, {
+    required List<String> genres,
+    String? format,
+    String? contentType,
+    int? year,
+    String? season,
+  }) {
+    final lowerGenres = genres.map((g) => g.toLowerCase()).toList();
+    final lowerFormat = format?.trim().toLowerCase();
+    final lowerSeason = season?.trim().toLowerCase();
+
+    return source.where((item) {
+      if (contentType == 'anime' && item.contentType != AnimeContentType.anime) {
+        return false;
+      }
+      if (contentType == 'donghua' &&
+          item.contentType != AnimeContentType.donghua) {
+        return false;
+      }
+      if (lowerFormat != null && lowerFormat.isNotEmpty) {
+        final itemType = (item.type ?? '').toLowerCase();
+        if (lowerFormat == 'series' || lowerFormat == 'tv') {
+          if (itemType != 'tv' && itemType != 'series') return false;
+        } else if (!itemType.contains(lowerFormat)) {
+          return false;
+        }
+      }
+      if (lowerGenres.length > 1) {
+        final itemGenreSet =
+            item.genres.map((g) => g.title.toLowerCase()).toSet();
+        final slugSet = item.genres.map((g) => g.genreId.toLowerCase()).toSet();
+        for (final required in lowerGenres) {
+          if (!itemGenreSet.contains(required) && !slugSet.contains(required)) {
+            return false;
+          }
+        }
+      }
+      if (year != null) {
+        final itemYear = item.releaseYear;
+        if (year == -1) {
+          if (itemYear == null || itemYear >= 2000) return false;
+        } else if (itemYear != year) {
+          return false;
+        }
+      }
+      if (lowerSeason != null && lowerSeason.isNotEmpty) {
+        final itemSeason = (item.releaseSeason ?? '').toLowerCase();
+        if (itemSeason != lowerSeason) return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  void _sortBrowseItems(List<SearchAnimeItem> items, String sort) {
+    switch (sort) {
+      case 'rating':
+        items.sort((a, b) => b.scoreValue.compareTo(a.scoreValue));
+      case 'az':
+        items.sort(
+          (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+        );
+      case 'za':
+        items.sort(
+          (a, b) => b.title.toLowerCase().compareTo(a.title.toLowerCase()),
+        );
+      case 'newest':
+        items.sort((a, b) {
+          final da = a.releaseDate ?? DateTime.fromMillisecondsSinceEpoch(0);
+          final db = b.releaseDate ?? DateTime.fromMillisecondsSinceEpoch(0);
+          return db.compareTo(da);
+        });
+      case 'oldest':
+        items.sort((a, b) {
+          final da = a.releaseDate ?? DateTime(9999);
+          final db = b.releaseDate ?? DateTime(9999);
+          return da.compareTo(db);
+        });
+      case 'popular':
+        items.sort((a, b) => b.scoreValue.compareTo(a.scoreValue));
+      case 'latest_episode':
+      default:
+        // Keep backend recency order.
+        break;
+    }
+  }
+
+  /// Fetches up to 5 personalized recommendations based on the user's last
+  /// watched anime (combining related titles + same genre matches).
+  Future<List<CompletedAnimeItem>> getRecommendationsForAnime(
+    String animeId, {
+    int limit = 5,
+    bool forceRefresh = false,
+  }) {
+    final cleanId = _normalizeSlug(animeId);
+    if (cleanId.isEmpty) return Future.value(const <CompletedAnimeItem>[]);
+
+    return cached(
+      key: 'av:rec_for:$cleanId:$limit',
+      forceRefresh: forceRefresh,
+      loader: () async {
+        final seen = <String>{cleanId};
+        final result = <CompletedAnimeItem>[];
+
+        final detail = await getAnimeDetail(cleanId);
+        for (final rel in detail.recommendedAnimeList) {
+          if (result.length >= limit) break;
+          if (rel.animeId.isNotEmpty && seen.add(rel.animeId)) {
+            result.add(
+              CompletedAnimeItem(
+                animeId: rel.animeId,
+                title: rel.title,
+                poster: rel.poster,
+                status: 'Terkait',
+              ),
+            );
+          }
+        }
+
+        if (result.length < limit && detail.genres.isNotEmpty) {
+          final genreResult = await getGenreAnime(
+            detail.genres.first.title,
+            page: 1,
+          );
+          for (final item in genreResult.items) {
+            if (result.length >= limit) break;
+            if (item.animeId.isNotEmpty && seen.add(item.animeId)) {
+              result.add(
+                CompletedAnimeItem(
+                  animeId: item.animeId,
+                  title: item.title,
+                  poster: item.poster,
+                  episodes: item.episodes,
+                  score: item.score,
+                  lastReleaseDate: item.genres.isNotEmpty
+                      ? item.genres.first.title
+                      : detail.genres.first.title,
+                  type: item.type,
+                  status: item.status,
+                  rilis: item.rilis,
+                  genres: item.genres,
+                ),
+              );
+            }
+          }
+        }
+
+        return List<CompletedAnimeItem>.unmodifiable(result);
+      },
+    );
+  }
+
   /// Searches anime via `GET /api/v1/series?search={keyword}&page={page}`.
   Future<PaginatedAnimeResult<SearchAnimeItem>> searchAnime(
     String keyword, {
@@ -221,33 +632,31 @@ class AnimeRepository {
       key: 'av:genres',
       forceRefresh: forceRefresh,
       loader: () async {
-        final batches = await Future.wait(<Future<List<Map<String, dynamic>>>>[
-          _fetchList('/api/v1/series/recommendation', query: const {'page': 1}),
-          _fetchList('/api/v1/series/trending', query: const {'page': 1}),
-          _fetchList('/api/v1/series/ongoing', query: const {'page': 1}),
-          _fetchList('/api/v1/series/movie', query: const {'page': 1}),
-          _fetchList(
-            '/api/v1/series',
-            query: const <String, dynamic>{'sort': 'desc', 'page': 1},
-          ),
-          _fetchList(
-            '/api/v1/series',
-            query: const <String, dynamic>{'sort': 'desc', 'page': 2},
-          ),
-        ]);
-
         final names = <String>{..._discoveredGenres.values};
-        for (final batch in batches) {
-          for (final item in batch) {
-            for (final genre in readStringList(item, 'genre')) {
-              names.add(genre);
+        if (forceRefresh || names.length < 18) {
+          final batches =
+              await Future.wait(<Future<List<Map<String, dynamic>>>>[
+            _fetchList('/api/v1/series/trending', query: const {'page': 1}),
+            _fetchList('/api/v1/series/recommendation', query: const {'page': 1}),
+            _fetchList(
+              '/api/v1/series',
+              query: const <String, dynamic>{'sort': 'desc', 'page': 1},
+            ),
+            _fetchList(
+              '/api/v1/series',
+              query: const <String, dynamic>{'sort': 'desc', 'page': 2},
+            ),
+          ]);
+          for (final batch in batches) {
+            for (final item in batch) {
+              for (final genre in readStringList(item, 'genre')) {
+                names.add(genre);
+              }
             }
           }
         }
         final sorted = names.toList()..sort();
-        return sorted
-            .map(GenreItem.fromName)
-            .toList(growable: false);
+        return sorted.map(GenreItem.fromName).toList(growable: false);
       },
     );
   }
@@ -385,6 +794,31 @@ class AnimeRepository {
     );
   }
 
+  /// Fetches opening/ending skip timestamps for an episode. Fails softly to `null`.
+  Future<EpisodeSkipTimes?> getEpisodeSkipTimes(
+    String episodeId, {
+    bool forceRefresh = false,
+  }) async {
+    final cleanId = episodeId.trim();
+    if (cleanId.isEmpty) return null;
+    try {
+      return await cached<EpisodeSkipTimes?>(
+        key: 'av:skip:$cleanId',
+        forceRefresh: forceRefresh,
+        loader: () async {
+          final data = await client.getData(
+            '/api/v1/episodes/${Uri.encodeComponent(cleanId)}/skip-times',
+          );
+          if (data is! Map) return null;
+          final parsed = EpisodeSkipTimes.fromJson(asJsonMap(data));
+          return parsed.hasAny ? parsed : null;
+        },
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// AnimeLovers returns direct MP4/download URLs in the episode payload, so
   /// resolving a mirror is a no-op (kept for call-site compatibility).
   Future<String> getServerUrl(String serverId) async {
@@ -449,10 +883,22 @@ class AnimeRepository {
       if (hit != null) {
         return hit;
       }
+      final existing = _inFlight[key];
+      if (existing != null) {
+        return await existing as T;
+      }
     }
 
-    final result = await loader();
-    cache.set<T>(key, result, cacheTtl);
-    return result;
+    final future = loader();
+    _inFlight[key] = future;
+    try {
+      final result = await future;
+      cache.set<T>(key, result, cacheTtl);
+      return result;
+    } finally {
+      if (identical(_inFlight[key], future)) {
+        _inFlight.remove(key);
+      }
+    }
   }
 }

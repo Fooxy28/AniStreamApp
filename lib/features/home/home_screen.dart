@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,8 +14,8 @@ import '../../core/widgets/state_views.dart';
 import '../../data/models/anime_models.dart';
 import '../../data/providers/app_providers.dart';
 
-/// Main home tab showing continue watching, ongoing anime grid, and completed
-/// anime highlights.
+/// Main home tab showing Continue Watching, Ongoing, 2-row Genre scroller,
+/// Trending, Movie Pilihan, and 5-item vertical Rekomendasi based on last watch.
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
@@ -23,6 +25,11 @@ class HomeScreen extends ConsumerStatefulWidget {
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   HomeData? _homeData;
+  List<GenreItem> _genres = const <GenreItem>[];
+  List<CompletedAnimeItem>? _personalizedRecs;
+  String? _recSourceAnimeId;
+  String? _recSourceTitle;
+
   bool _isLoading = true;
   String? _errorMessage;
 
@@ -41,15 +48,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
 
     try {
-      final data = await ref
-          .read(animeRepositoryProvider)
-          .getHome(forceRefresh: forceRefresh);
+      final repo = ref.read(animeRepositoryProvider);
+      final data = await repo.getHome(forceRefresh: forceRefresh);
       if (!mounted) return;
       setState(() {
         _homeData = data;
         _isLoading = false;
         _errorMessage = null;
       });
+      // Fetch genres & personalized recommendations in parallel after home paints.
+      unawaited(_loadGenres(forceRefresh: forceRefresh));
+      final history = ref.read(watchHistoryProvider);
+      if (history.isNotEmpty) {
+        unawaited(
+          _loadPersonalizedRecs(
+            history.first.animeId,
+            history.first.animeTitle,
+            forceRefresh: forceRefresh,
+          ),
+        );
+      }
     } catch (error) {
       if (!mounted) return;
       final message = error is AppApiException
@@ -68,6 +86,48 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
   }
 
+  Future<void> _loadGenres({bool forceRefresh = false}) async {
+    try {
+      final genres = await ref
+          .read(animeRepositoryProvider)
+          .getGenres(forceRefresh: forceRefresh);
+      if (!mounted) return;
+      setState(() {
+        _genres = genres;
+      });
+    } catch (_) {
+      // Keep UI usable even if genre aggregation fails softly.
+    }
+  }
+
+  Future<void> _loadPersonalizedRecs(
+    String animeId,
+    String animeTitle, {
+    bool forceRefresh = false,
+  }) async {
+    if (animeId.isEmpty) return;
+    if (!forceRefresh && _recSourceAnimeId == animeId && _personalizedRecs != null) {
+      return;
+    }
+    _recSourceAnimeId = animeId;
+    try {
+      final recs = await ref
+          .read(animeRepositoryProvider)
+          .getRecommendationsForAnime(
+            animeId,
+            limit: 5,
+            forceRefresh: forceRefresh,
+          );
+      if (!mounted || _recSourceAnimeId != animeId) return;
+      setState(() {
+        _personalizedRecs = recs.isNotEmpty ? recs : null;
+        _recSourceTitle = animeTitle;
+      });
+    } catch (_) {
+      // Fallback smoothly to general home recommendations.
+    }
+  }
+
   int _columnsForWidth(double width) {
     if (width >= 720) return 5;
     if (width >= 540) return 4;
@@ -79,6 +139,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Widget build(BuildContext context) {
     final watchHistory = ref.watch(watchHistoryProvider);
     final recentHistory = watchHistory.take(8).toList(growable: false);
+
+    // Refresh personalized recommendations automatically if user watched a new anime.
+    if (watchHistory.isNotEmpty &&
+        watchHistory.first.animeId.isNotEmpty &&
+        watchHistory.first.animeId != _recSourceAnimeId &&
+        _homeData != null) {
+      final first = watchHistory.first;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_loadPersonalizedRecs(first.animeId, first.animeTitle));
+      });
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -103,6 +175,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             tooltip: 'Cari anime',
             onPressed: () => context.push('/search'),
             icon: const Icon(Icons.search_rounded),
+          ),
+          IconButton(
+            tooltip: 'Pengaturan',
+            onPressed: () => context.push('/settings'),
+            icon: const Icon(Icons.settings_outlined),
           ),
           const SizedBox(width: 4),
         ],
@@ -147,6 +224,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final data = _homeData!;
     final width = MediaQuery.sizeOf(context).width;
     final columns = _columnsForWidth(width);
+    final recommendations = (_personalizedRecs != null &&
+            _personalizedRecs!.isNotEmpty)
+        ? _personalizedRecs!.take(5).toList(growable: false)
+        : data.recommendations.take(5).toList(growable: false);
 
     return CustomScrollView(
       physics: const AlwaysScrollableScrollPhysics(),
@@ -200,19 +281,79 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     onTap: () => context.push('/anime/${item.animeId}'),
                   );
                 },
-                childCount: data.ongoing.length,
+                childCount: data.ongoing.length >= 9 ? 9 : data.ongoing.length,
               ),
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: columns,
                 crossAxisSpacing: 12,
                 mainAxisSpacing: 16,
-                childAspectRatio: 0.50,
+                childAspectRatio: 0.46,
               ),
             ),
           ),
-        const SliverToBoxAdapter(child: SizedBox(height: 8)),
+
+        // 2-row horizontally scrollable Genre section
+        if (_genres.isNotEmpty) ...[
+          SliverToBoxAdapter(
+            child: _SectionHeader(
+              title: 'Genre',
+              actionLabel: 'Lihat Semua',
+              onAction: () => context.push('/genres'),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: _GenreTwoRowScroller(
+              genres: _genres,
+              onSelect: (genre) {
+                final id = Uri.encodeComponent(genre.genreId);
+                final title = Uri.encodeComponent(genre.title);
+                context.push('/genre/$id?title=$title');
+              },
+            ),
+          ),
+        ],
+
+        const SliverToBoxAdapter(child: SizedBox(height: 4)),
         ..._buildHorizontalSections(context, data),
-        const SliverToBoxAdapter(child: SizedBox(height: 28)),
+
+        // 5-item vertical Rekomendasi section (no "Lihat Semua", no separate page)
+        SliverToBoxAdapter(
+          child: _SectionHeader(
+            title: 'Rekomendasi',
+            subtitle: (_personalizedRecs != null &&
+                    _recSourceTitle != null &&
+                    _recSourceTitle!.isNotEmpty)
+                ? 'Berdasarkan tontonan terakhirmu: $_recSourceTitle'
+                : 'Pilihan terbaik untuk kamu tonton',
+          ),
+        ),
+        if (recommendations.isEmpty)
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              child: AppEmptyView(
+                title: 'Belum Ada Rekomendasi',
+                message: 'Tonton anime terlebih dahulu untuk rekomendasi personal.',
+                icon: Icons.recommend_outlined,
+              ),
+            ),
+          )
+        else
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverList.separated(
+              itemCount: recommendations.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 10),
+              itemBuilder: (context, index) {
+                final item = recommendations[index];
+                return _RecommendationListCard(
+                  item: item,
+                  onTap: () => context.push('/anime/${item.animeId}'),
+                );
+              },
+            ),
+          ),
+        const SliverToBoxAdapter(child: SizedBox(height: 36)),
       ],
     );
   }
@@ -223,8 +364,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   ) {
     final sections = <({String title, List<CompletedAnimeItem> items, String route})>[
       (title: 'Trending', items: data.trending, route: '/trending'),
-      (title: 'Film Pilihan', items: data.movies, route: '/movie'),
-      (title: 'Rekomendasi', items: data.recommendations, route: '/recommendation'),
+      (title: 'Movie Pilihan', items: data.movies, route: '/movie'),
     ];
 
     final slivers = <Widget>[];
@@ -284,11 +424,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 class _SectionHeader extends StatelessWidget {
   const _SectionHeader({
     required this.title,
+    this.subtitle,
     this.actionLabel,
     this.onAction,
   });
 
   final String title;
+  final String? subtitle;
   final String? actionLabel;
   final VoidCallback? onAction;
 
@@ -300,7 +442,7 @@ class _SectionHeader extends StatelessWidget {
         children: [
           Container(
             width: 3,
-            height: 16,
+            height: subtitle != null ? 28 : 16,
             decoration: const BoxDecoration(
               color: AppColors.accentCue,
               borderRadius: BorderRadius.all(Radius.circular(2)),
@@ -308,9 +450,27 @@ class _SectionHeader extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(
-              title,
-              style: Theme.of(context).textTheme.titleLarge,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                if (subtitle != null && subtitle!.isNotEmpty) ...[
+                  const SizedBox(height: 1),
+                  Text(
+                    subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: AppColors.textMuted,
+                          fontWeight: FontWeight.w400,
+                        ),
+                  ),
+                ],
+              ],
             ),
           ),
           if (actionLabel != null && onAction != null)
@@ -331,13 +491,67 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-class _ContinueWatchingSection extends StatelessWidget {
+class _GenreTwoRowScroller extends StatelessWidget {
+  const _GenreTwoRowScroller({
+    required this.genres,
+    required this.onSelect,
+  });
+
+  final List<GenreItem> genres;
+  final ValueChanged<GenreItem> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 92,
+      child: GridView.builder(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        scrollDirection: Axis.horizontal,
+        itemCount: genres.length,
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          mainAxisSpacing: 8,
+          crossAxisSpacing: 8,
+          childAspectRatio: 0.34,
+        ),
+        itemBuilder: (context, index) {
+          final genre = genres[index];
+          return Material(
+            color: AppColors.surface,
+            shape: const RoundedRectangleBorder(
+              borderRadius: AppRadii.borderMd,
+              side: BorderSide(color: AppColors.border),
+            ),
+            child: InkWell(
+              onTap: () => onSelect(genre),
+              borderRadius: AppRadii.borderMd,
+              child: Container(
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  genre.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: AppColors.textPrimary,
+                      ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _ContinueWatchingSection extends ConsumerWidget {
   const _ContinueWatchingSection({required this.items});
 
   final List<WatchHistoryItem> items;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -351,8 +565,12 @@ class _ContinueWatchingSection extends StatelessWidget {
             separatorBuilder: (context, index) => const SizedBox(width: 12),
             itemBuilder: (context, index) {
               final item = items[index];
+              final progress = ref.watch(
+                episodeProgressProvider.select((m) => m[item.episodeId]),
+              );
               return _ContinueWatchingCard(
                 item: item,
+                progressFraction: progress?.progressFraction ?? 0.0,
                 onTap: () {
                   context.push(
                     '/watch/${item.episodeId}',
@@ -376,10 +594,12 @@ class _ContinueWatchingSection extends StatelessWidget {
 class _ContinueWatchingCard extends StatelessWidget {
   const _ContinueWatchingCard({
     required this.item,
+    required this.progressFraction,
     required this.onTap,
   });
 
   final WatchHistoryItem item;
+  final double progressFraction;
   final VoidCallback onTap;
 
   @override
@@ -397,74 +617,89 @@ class _ContinueWatchingCard extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Row(
-              children: [
-                Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    PosterImage(
-                      imageUrl: item.poster,
-                      width: 66,
-                      height: 94,
-                      borderRadius: AppRadii.borderSm,
-                      memCacheWidth: 180,
-                    ),
-                    Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        color: AppColors.scrim,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: AppColors.accentCue),
-                      ),
-                      child: const Icon(
-                        Icons.play_arrow_rounded,
-                        size: 20,
-                        color: AppColors.onAccent,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
+          child: Column(
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Row(
                     children: [
-                      Text(
-                        item.animeTitle.isNotEmpty
-                            ? item.animeTitle
-                            : item.episodeTitle,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.titleSmall?.copyWith(height: 1.25),
-                      ),
-                      const SizedBox(height: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 3,
-                        ),
-                        decoration: const BoxDecoration(
-                          color: AppColors.elevated,
-                          borderRadius: AppRadii.borderSm,
-                        ),
-                        child: Text(
-                          item.episodeTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.labelSmall?.copyWith(
-                            color: AppColors.accentText,
+                      Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          PosterImage(
+                            imageUrl: item.poster,
+                            width: 66,
+                            height: 92,
+                            borderRadius: AppRadii.borderSm,
+                            memCacheWidth: 180,
                           ),
+                          Container(
+                            width: 30,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              color: AppColors.scrim,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: AppColors.accentCue),
+                            ),
+                            child: const Icon(
+                              Icons.play_arrow_rounded,
+                              size: 20,
+                              color: AppColors.onAccent,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              item.animeTitle.isNotEmpty
+                                  ? item.animeTitle
+                                  : item.episodeTitle,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.titleSmall?.copyWith(height: 1.25),
+                            ),
+                            const SizedBox(height: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              decoration: const BoxDecoration(
+                                color: AppColors.elevated,
+                                borderRadius: AppRadii.borderSm,
+                              ),
+                              child: Text(
+                                item.episodeTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: AppColors.accentText,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
                   ),
                 ),
-              ],
-            ),
+              ),
+              if (progressFraction > 0.01)
+                LinearProgressIndicator(
+                  value: progressFraction.clamp(0.0, 1.0),
+                  minHeight: 3,
+                  backgroundColor: AppColors.elevated,
+                  valueColor: const AlwaysStoppedAnimation<Color>(
+                    AppColors.accentCue,
+                  ),
+                ),
+            ],
           ),
         ),
       ),
@@ -549,6 +784,95 @@ class _CompletedHighlightCard extends StatelessWidget {
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RecommendationListCard extends StatelessWidget {
+  const _RecommendationListCard({
+    required this.item,
+    required this.onTap,
+  });
+
+  final CompletedAnimeItem item;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+
+    return Material(
+      color: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: AppRadii.borderMd,
+        side: BorderSide(color: AppColors.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Row(
+            children: [
+              PosterImage(
+                imageUrl: item.poster,
+                width: 64,
+                height: 92,
+                borderRadius: AppRadii.borderSm,
+                memCacheWidth: 200,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.titleSmall?.copyWith(height: 1.3),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        if (item.score != null && item.score!.isNotEmpty)
+                          _MetaPill(
+                            icon: Icons.star_rounded,
+                            label: item.score!,
+                            highlight: true,
+                          ),
+                        if (item.episodes != null && item.episodes!.isNotEmpty)
+                          _MetaPill(label: '${item.episodes} Ep'),
+                        if (item.status != null && item.status!.isNotEmpty)
+                          _MetaPill(label: item.status!),
+                      ],
+                    ),
+                    if (item.lastReleaseDate != null &&
+                        item.lastReleaseDate!.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Text(
+                        item.lastReleaseDate!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: AppColors.textMuted,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: AppColors.textMuted,
+                size: 20,
+              ),
+            ],
           ),
         ),
       ),

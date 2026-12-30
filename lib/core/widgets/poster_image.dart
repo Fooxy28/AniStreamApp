@@ -49,9 +49,10 @@ class PosterImage extends StatelessWidget {
         width: width,
         height: height,
         fit: fit,
-        memCacheWidth: memCacheWidth,
+        memCacheWidth: memCacheWidth ?? 360,
         memCacheHeight: memCacheHeight,
-        fadeInDuration: const Duration(milliseconds: 180),
+        maxWidthDiskCache: 540,
+        fadeInDuration: const Duration(milliseconds: 160),
         placeholder: (context, url) => SkeletonBox(
           width: width,
           height: height,

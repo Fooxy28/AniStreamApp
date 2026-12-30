@@ -2,6 +2,8 @@ package com.anistream.anistream_app
 
 import android.content.Context
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
@@ -83,6 +85,27 @@ class MainActivity : FlutterActivity() {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         }
                         result.success(null)
+                    }
+
+                    "isOnline" -> {
+                        val cm =
+                            getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                        val network = cm.activeNetwork
+                        val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+                        val online = caps != null &&
+                            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                        result.success(online)
+                    }
+
+                    "isWifi" -> {
+                        val cm =
+                            getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                        val network = cm.activeNetwork
+                        val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+                        val wifi = caps != null &&
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        result.success(wifi)
                     }
 
                     else -> result.notImplemented()

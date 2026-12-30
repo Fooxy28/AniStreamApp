@@ -58,24 +58,54 @@ class AnimePosterCard extends StatelessWidget {
                       Positioned(
                         top: 6,
                         left: 6,
-                        child: _PosterBadge(
-                          label: topLeftBadge!,
-                          accent: topLeftBadgeAccent,
-                        ),
-                      ),
-                    if (topRightBadge != null && topRightBadge!.isNotEmpty)
-                      Positioned(
-                        top: 6,
                         right: 6,
-                        child: _PosterBadge(
-                          label: topRightBadge!,
+                        child: Align(
+                          alignment: Alignment.topLeft,
+                          child: _PosterBadge(
+                            label: topLeftBadge!,
+                            accent: topLeftBadgeAccent,
+                          ),
                         ),
                       ),
+                    if (topRightBadge != null && topRightBadge!.isNotEmpty) ...[
+                      const Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: 44,
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.transparent,
+                                  Color(0xB8000000),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      // Placed at bottom-right to prevent collision with status badge on 3-column mobile cards.
+                      Positioned(
+                        bottom: 6,
+                        left: 6,
+                        right: 6,
+                        child: Align(
+                          alignment: Alignment.bottomRight,
+                          child: _PosterBadge(
+                            label: topRightBadge!,
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text(
               title,
               maxLines: 2,
@@ -86,7 +116,7 @@ class AnimePosterCard extends StatelessWidget {
               ),
             ),
             if (subtitle != null && subtitle!.isNotEmpty) ...[
-              const SizedBox(height: 3),
+              const SizedBox(height: 2),
               Text(
                 subtitle!,
                 maxLines: 1,

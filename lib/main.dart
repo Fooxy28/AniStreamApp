@@ -6,9 +6,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app.dart';
 import 'core/theme/app_colors.dart';
 import 'data/providers/app_providers.dart';
+import 'features/player/player_device_controls.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Bound decoded image memory cache to keep scrolling smooth on mobile devices.
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 120
+    ..maximumSizeBytes = 60 << 20;
 
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
@@ -24,14 +30,21 @@ Future<void> main() async {
     DeviceOrientation.portraitUp,
   ]);
 
-  final prefs = await SharedPreferences.getInstance();
+  final results = await Future.wait<Object>(<Future<Object>>[
+    SharedPreferences.getInstance(),
+    PlayerDeviceControls.isOnline(),
+  ]);
+  final prefs = results[0] as SharedPreferences;
+  final isOnline = results[1] as bool;
 
   runApp(
     ProviderScope(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
       ],
-      child: const AniStreamApp(),
+      child: AniStreamApp(
+        initialLocation: isOnline ? '/' : '/downloads',
+      ),
     ),
   );
 }

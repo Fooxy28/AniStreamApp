@@ -4,77 +4,95 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/network/api_exception.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/widgets/anime_poster_card.dart';
 import '../../core/widgets/state_views.dart';
 import '../../data/models/anime_models.dart';
 import '../../data/providers/app_providers.dart';
 
-/// Explore tab with two sub-tabs:
-/// 1. **Katalog** — Ongoing, Trending, Film, dan Rekomendasi dari AnimeLovers.
-/// 2. **Genre** — daftar genre yang diagregasi dari payload series.
-class ExploreScreen extends StatelessWidget {
-  const ExploreScreen({super.key});
+const List<({String value, String label})> _kSortOptions =
+    <({String value, String label})>[
+  (value: 'latest_episode', label: 'Episode Terbaru'),
+  (value: 'popular', label: 'Paling Populer'),
+  (value: 'rating', label: 'Rating Tertinggi'),
+  (value: 'az', label: 'Judul A–Z'),
+  (value: 'za', label: 'Judul Z–A'),
+  (value: 'newest', label: 'Baru Rilis'),
+];
 
-  @override
-  Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('Jelajah'),
-          actions: [
-            IconButton(
-              tooltip: 'Cari anime',
-              onPressed: () => context.push('/search'),
-              icon: const Icon(Icons.search_rounded),
-            ),
-            const SizedBox(width: 4),
-          ],
-          bottom: const TabBar(
-            tabs: [
-              Tab(text: 'Katalog'),
-              Tab(text: 'Genre'),
-            ],
-          ),
-        ),
-        body: const TabBarView(
-          children: [
-            _CatalogExploreTab(),
-            _GenreExploreTab(),
-          ],
-        ),
-      ),
+const List<String> _kFormats = <String>['TV', 'Movie', 'Special', 'OVA', 'ONA'];
+const List<String> _kStatuses = <String>['Ongoing', 'Completed'];
+const List<String> _kSeasons = <String>['Winter', 'Spring', 'Summer', 'Fall'];
+
+class _ExploreFilters {
+  const _ExploreFilters({
+    this.genres = const <String>[],
+    this.status,
+    this.format,
+    this.contentType,
+    this.year,
+    this.season,
+    this.sort = 'latest_episode',
+  });
+
+  final List<String> genres;
+  final String? status;
+  final String? format;
+  final String? contentType; // 'anime' | 'donghua' | null
+  final int? year;
+  final String? season;
+  final String sort;
+
+  int get activeFilterCount =>
+      genres.length +
+      (status != null ? 1 : 0) +
+      (format != null ? 1 : 0) +
+      (contentType != null ? 1 : 0) +
+      (year != null ? 1 : 0) +
+      (season != null ? 1 : 0);
+
+  _ExploreFilters copyWith({
+    List<String>? genres,
+    String? status,
+    bool clearStatus = false,
+    String? format,
+    bool clearFormat = false,
+    String? contentType,
+    bool clearContentType = false,
+    int? year,
+    bool clearYear = false,
+    String? season,
+    bool clearSeason = false,
+    String? sort,
+  }) {
+    return _ExploreFilters(
+      genres: genres ?? this.genres,
+      status: clearStatus ? null : (status ?? this.status),
+      format: clearFormat ? null : (format ?? this.format),
+      contentType: clearContentType ? null : (contentType ?? this.contentType),
+      year: clearYear ? null : (year ?? this.year),
+      season: clearSeason ? null : (season ?? this.season),
+      sort: sort ?? this.sort,
     );
   }
 }
 
-class _CatalogOption {
-  const _CatalogOption(this.value, this.label);
-
-  final String value;
-  final String label;
-}
-
-const List<_CatalogOption> _kCatalogOptions = <_CatalogOption>[
-  _CatalogOption('ongoing', 'Sedang Tayang'),
-  _CatalogOption('trending', 'Trending'),
-  _CatalogOption('movie', 'Film'),
-  _CatalogOption('recommendation', 'Rekomendasi'),
-];
-
-class _CatalogExploreTab extends ConsumerStatefulWidget {
-  const _CatalogExploreTab();
+/// Full-catalog Jelajah Anime screen with multi-genre, year, season, status,
+/// format, type (Anime/Donghua), and sort filters (separated from Genres page).
+class ExploreScreen extends ConsumerStatefulWidget {
+  const ExploreScreen({super.key});
 
   @override
-  ConsumerState<_CatalogExploreTab> createState() => _CatalogExploreTabState();
+  ConsumerState<ExploreScreen> createState() => _ExploreScreenState();
 }
 
-class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
-    with AutomaticKeepAliveClientMixin {
+class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   final ScrollController _scrollController = ScrollController();
 
-  String _selectedCategory = 'trending';
+  _ExploreFilters _filters = const _ExploreFilters();
+  List<GenreItem> _allGenres = const <GenreItem>[];
   final List<SearchAnimeItem> _items = <SearchAnimeItem>[];
+
   int _currentPage = 1;
   bool _hasNextPage = true;
   bool _isInitialLoading = true;
@@ -84,13 +102,11 @@ class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
   int _requestToken = 0;
 
   @override
-  bool get wantKeepAlive => true;
-
-  @override
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
     _fetchPage(1);
+    _loadGenres();
   }
 
   @override
@@ -101,11 +117,18 @@ class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
     super.dispose();
   }
 
+  Future<void> _loadGenres() async {
+    try {
+      final genres = await ref.read(animeRepositoryProvider).getGenres();
+      if (!mounted) return;
+      setState(() => _allGenres = genres);
+    } catch (_) {}
+  }
+
   void _onScroll() {
     if (!_scrollController.hasClients) return;
     if (_isInitialLoading || _isLoadingMore || !_hasNextPage) return;
     if (_loadMoreError != null) return;
-
     final maxScroll = _scrollController.position.maxScrollExtent;
     final currentScroll = _scrollController.position.pixels;
     if (maxScroll - currentScroll <= 320) {
@@ -113,30 +136,25 @@ class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
     }
   }
 
-  void _applyCategory(String value) {
-    if (value == _selectedCategory) return;
+  void _applyFilters(_ExploreFilters next) {
     setState(() {
-      _selectedCategory = value;
+      _filters = next;
       _items.clear();
       _currentPage = 1;
       _hasNextPage = true;
       _initialError = null;
       _loadMoreError = null;
       _isInitialLoading = true;
-      _isLoadingMore = false;
     });
     _fetchPage(1);
   }
 
   Future<void> _fetchPage(int page, {bool forceRefresh = false}) async {
     final token = ++_requestToken;
-    final isFirstPage = page == 1;
-
-    if (isFirstPage) {
+    final isFirst = page == 1;
+    if (isFirst) {
       setState(() {
-        if (_items.isEmpty) {
-          _isInitialLoading = true;
-        }
+        if (_items.isEmpty) _isInitialLoading = true;
         _initialError = null;
         _loadMoreError = null;
       });
@@ -148,28 +166,54 @@ class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
     }
 
     try {
-      final result = await ref.read(animeRepositoryProvider).getCatalogList(
-            _selectedCategory,
-            page: page,
-            forceRefresh: forceRefresh,
-          );
-      if (!mounted || token != _requestToken) return;
+      final repo = ref.read(animeRepositoryProvider);
+      final collected = <SearchAnimeItem>[];
+      final existingIds = isFirst
+          ? <String>{}
+          : _items.map((e) => e.animeId).toSet();
+      var lastPage = page;
+      var hasMore = true;
 
-      setState(() {
-        if (isFirstPage) {
-          _items
-            ..clear()
-            ..addAll(result.items);
-        } else {
-          final existingIds = _items.map((e) => e.animeId).toSet();
-          for (final item in result.items) {
-            if (existingIds.add(item.animeId)) {
-              _items.add(item);
-            }
+      // Scan up to 3 pages when strict client-side filters are active.
+      final strictFilter = _filters.genres.length > 1 ||
+          _filters.year != null ||
+          _filters.season != null ||
+          (_filters.contentType == 'anime');
+      final maxScans = strictFilter ? 3 : 1;
+
+      for (var i = 0; i < maxScans; i++) {
+        final result = await repo.browseAnime(
+          genres: _filters.genres,
+          status: _filters.status,
+          format: _filters.format,
+          contentType: _filters.contentType,
+          year: _filters.year,
+          season: _filters.season,
+          sort: _filters.sort,
+          page: page + i,
+          forceRefresh: forceRefresh && i == 0,
+        );
+        if (!mounted || token != _requestToken) return;
+        lastPage = result.pagination.currentPage;
+        hasMore = result.pagination.hasNextPage;
+        for (final item in result.items) {
+          if (existingIds.add(item.animeId)) {
+            collected.add(item);
           }
         }
-        _currentPage = result.pagination.currentPage;
-        _hasNextPage = result.pagination.hasNextPage && result.items.isNotEmpty;
+        if (!hasMore || collected.length >= 9) break;
+      }
+
+      setState(() {
+        if (isFirst) {
+          _items
+            ..clear()
+            ..addAll(collected);
+        } else {
+          _items.addAll(collected);
+        }
+        _currentPage = lastPage;
+        _hasNextPage = hasMore;
         _isInitialLoading = false;
         _isLoadingMore = false;
         _initialError = null;
@@ -179,14 +223,13 @@ class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
       if (!mounted || token != _requestToken) return;
       final message = error is AppApiException
           ? error.userMessage
-          : 'Gagal memuat katalog. Silakan coba lagi.';
-
+          : 'Gagal memuat daftar anime.';
       setState(() {
         _isInitialLoading = false;
         _isLoadingMore = false;
-        if (isFirstPage && _items.isEmpty) {
+        if (isFirst && _items.isEmpty) {
           _initialError = message;
-        } else if (isFirstPage) {
+        } else if (isFirst) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(message)),
           );
@@ -197,6 +240,32 @@ class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
     }
   }
 
+  void _openFilterSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      builder: (sheetCtx) {
+        return _FilterBottomSheet(
+          initial: _filters,
+          genres: _allGenres,
+          onApply: (next) {
+            Navigator.pop(sheetCtx);
+            _applyFilters(next);
+          },
+        );
+      },
+    );
+  }
+
+  String get _sortLabel => _kSortOptions
+      .firstWhere(
+        (e) => e.value == _filters.sort,
+        orElse: () => _kSortOptions.first,
+      )
+      .label;
+
   int _columnsForWidth(double width) {
     if (width >= 720) return 5;
     if (width >= 540) return 4;
@@ -206,47 +275,142 @@ class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
 
   @override
   Widget build(BuildContext context) {
-    super.build(context);
+    final filterCount = _filters.activeFilterCount;
 
-    return Column(
-      children: [
-        Container(
-          color: AppColors.canvas,
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: _kCatalogOptions.map((option) {
-                final selected = option.value == _selectedCategory;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(option.label),
-                    selected: selected,
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Jelajah'),
+        actions: [
+          IconButton(
+            tooltip: 'Semua Genre',
+            onPressed: () => context.push('/genres'),
+            icon: const Icon(Icons.category_outlined),
+          ),
+          IconButton(
+            tooltip: 'Cari anime',
+            onPressed: () => context.push('/search'),
+            icon: const Icon(Icons.search_rounded),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: Column(
+        children: [
+          Container(
+            color: AppColors.canvas,
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  FilterChip(
+                    avatar: const Icon(
+                      Icons.tune_rounded,
+                      size: 16,
+                      color: AppColors.onAccent,
+                    ),
+                    label: Text(
+                      filterCount > 0 ? 'Filter ($filterCount)' : 'Filter',
+                    ),
+                    selected: filterCount > 0,
                     showCheckmark: false,
-                    onSelected: (_) => _applyCategory(option.value),
+                    onSelected: (_) => _openFilterSheet(),
                   ),
-                );
-              }).toList(growable: false),
+                  const SizedBox(width: 8),
+                  ActionChip(
+                    avatar: const Icon(
+                      Icons.sort_rounded,
+                      size: 16,
+                      color: AppColors.accentText,
+                    ),
+                    label: Text(_sortLabel),
+                    onPressed: _openFilterSheet,
+                  ),
+                  if (_filters.contentType != null) ...[
+                    const SizedBox(width: 8),
+                    InputChip(
+                      label: Text(
+                        _filters.contentType == 'donghua' ? 'Donghua' : 'Anime',
+                      ),
+                      onDeleted: () => _applyFilters(
+                        _filters.copyWith(clearContentType: true),
+                      ),
+                    ),
+                  ],
+                  if (_filters.format != null) ...[
+                    const SizedBox(width: 8),
+                    InputChip(
+                      label: Text(_filters.format!),
+                      onDeleted: () =>
+                          _applyFilters(_filters.copyWith(clearFormat: true)),
+                    ),
+                  ],
+                  if (_filters.status != null) ...[
+                    const SizedBox(width: 8),
+                    InputChip(
+                      label: Text(_filters.status!),
+                      onDeleted: () =>
+                          _applyFilters(_filters.copyWith(clearStatus: true)),
+                    ),
+                  ],
+                  if (_filters.season != null) ...[
+                    const SizedBox(width: 8),
+                    InputChip(
+                      label: Text(_filters.season!),
+                      onDeleted: () =>
+                          _applyFilters(_filters.copyWith(clearSeason: true)),
+                    ),
+                  ],
+                  if (_filters.year != null) ...[
+                    const SizedBox(width: 8),
+                    InputChip(
+                      label: Text(
+                        _filters.year == -1 ? '< 2000' : '${_filters.year}',
+                      ),
+                      onDeleted: () =>
+                          _applyFilters(_filters.copyWith(clearYear: true)),
+                    ),
+                  ],
+                  for (final genre in _filters.genres) ...[
+                    const SizedBox(width: 8),
+                    InputChip(
+                      label: Text(genre),
+                      onDeleted: () {
+                        final nextGenres =
+                            List<String>.from(_filters.genres)..remove(genre);
+                        _applyFilters(_filters.copyWith(genres: nextGenres));
+                      },
+                    ),
+                  ],
+                  if (filterCount > 0) ...[
+                    const SizedBox(width: 6),
+                    TextButton(
+                      onPressed: () =>
+                          _applyFilters(_ExploreFilters(sort: _filters.sort)),
+                      child: const Text('Reset'),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
-        ),
-        const Divider(height: 1),
-        Expanded(
-          child: RefreshIndicator(
-            color: AppColors.accentCue,
-            backgroundColor: AppColors.surface,
-            onRefresh: () => _fetchPage(1, forceRefresh: true),
-            child: _buildGridBody(context),
+          const Divider(height: 1),
+          Expanded(
+            child: RefreshIndicator(
+              color: AppColors.accentCue,
+              backgroundColor: AppColors.surface,
+              onRefresh: () => _fetchPage(1, forceRefresh: true),
+              child: _buildGrid(context),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
-  Widget _buildGridBody(BuildContext context) {
+  Widget _buildGrid(BuildContext context) {
     if (_isInitialLoading && _items.isEmpty) {
-      return const PosterGridSkeleton(itemCount: 9);
+      return const PosterGridSkeleton(itemCount: 12);
     }
 
     if (_initialError != null && _items.isEmpty) {
@@ -256,7 +420,7 @@ class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
           SizedBox(
             height: 360,
             child: AppErrorView(
-              title: 'Gagal Memuat Katalog',
+              title: 'Gagal Memuat Jelajah',
               message: _initialError!,
               onRetry: () => _fetchPage(1, forceRefresh: true),
             ),
@@ -268,13 +432,17 @@ class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
     if (_items.isEmpty) {
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        children: const [
+        children: [
           SizedBox(
             height: 360,
             child: AppEmptyView(
-              title: 'Katalog Kosong',
-              message: 'Coba pilih kategori lain atau tarik ke bawah untuk memuat ulang.',
-              icon: Icons.calendar_month_outlined,
+              title: 'Tidak Ada Anime yang Cocok',
+              message: 'Coba kurangi filter yang dipilih atau reset filter.',
+              icon: Icons.filter_list_off_rounded,
+              action: OutlinedButton(
+                onPressed: () => _applyFilters(const _ExploreFilters()),
+                child: const Text('Reset Filter'),
+              ),
             ),
           ),
         ],
@@ -300,10 +468,9 @@ class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
                 return AnimePosterCard(
                   title: item.title,
                   posterUrl: item.poster,
-                  topLeftBadge:
-                      (item.status != null && item.status!.isNotEmpty)
-                          ? item.status
-                          : null,
+                  topLeftBadge: (item.status != null && item.status!.isNotEmpty)
+                      ? item.status
+                      : null,
                   topLeftBadgeAccent:
                       item.status?.toLowerCase().contains('ongoing') ?? false,
                   topRightBadge: (item.score != null && item.score!.isNotEmpty)
@@ -319,7 +486,7 @@ class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
               crossAxisCount: columns,
               crossAxisSpacing: 12,
               mainAxisSpacing: 16,
-              childAspectRatio: 0.50,
+              childAspectRatio: 0.46,
             ),
           ),
         ),
@@ -341,149 +508,315 @@ class _CatalogExploreTabState extends ConsumerState<_CatalogExploreTab>
         ),
       );
     }
-
     if (_loadMoreError != null) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-        child: Column(
-          children: [
-            Text(
-              _loadMoreError!,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: () => _fetchPage(_currentPage + 1),
-              icon: const Icon(Icons.refresh_rounded, size: 16),
-              label: const Text('Muat Halaman Berikutnya'),
-            ),
-          ],
+        child: Center(
+          child: OutlinedButton.icon(
+            onPressed: () => _fetchPage(_currentPage + 1),
+            icon: const Icon(Icons.refresh_rounded, size: 16),
+            label: const Text('Muat Halaman Berikutnya'),
+          ),
         ),
       );
     }
-
     if (!_hasNextPage) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
         child: Center(
           child: Text(
-            'Akhir daftar katalog ini.',
+            'Akhir daftar jelajah.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ),
       );
     }
-
     return const SizedBox(height: 24);
   }
 }
 
-class _GenreExploreTab extends ConsumerStatefulWidget {
-  const _GenreExploreTab();
+class _FilterBottomSheet extends StatefulWidget {
+  const _FilterBottomSheet({
+    required this.initial,
+    required this.genres,
+    required this.onApply,
+  });
+
+  final _ExploreFilters initial;
+  final List<GenreItem> genres;
+  final ValueChanged<_ExploreFilters> onApply;
 
   @override
-  ConsumerState<_GenreExploreTab> createState() => _GenreExploreTabState();
+  State<_FilterBottomSheet> createState() => _FilterBottomSheetState();
 }
 
-class _GenreExploreTabState extends ConsumerState<_GenreExploreTab>
-    with AutomaticKeepAliveClientMixin {
-  List<GenreItem> _genres = const <GenreItem>[];
-  bool _isLoading = true;
-  String? _errorMessage;
-
-  @override
-  bool get wantKeepAlive => true;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadGenres();
-  }
-
-  Future<void> _loadGenres({bool forceRefresh = false}) async {
-    if (_genres.isEmpty) {
-      setState(() {
-        _isLoading = true;
-        _errorMessage = null;
-      });
-    }
-    try {
-      final genres = await ref
-          .read(animeRepositoryProvider)
-          .getGenres(forceRefresh: forceRefresh);
-      if (!mounted) return;
-      setState(() {
-        _genres = genres;
-        _isLoading = false;
-        _errorMessage = null;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      final message = error is AppApiException
-          ? error.userMessage
-          : 'Gagal memuat daftar genre.';
-      setState(() {
-        _isLoading = false;
-        _errorMessage = message;
-      });
-    }
-  }
+class _FilterBottomSheetState extends State<_FilterBottomSheet> {
+  late _ExploreFilters _draft = widget.initial;
 
   @override
   Widget build(BuildContext context) {
-    super.build(context);
+    final currentYear = DateTime.now().year;
+    final years = <int>[for (var y = currentYear; y >= 2000; y--) y, -1];
+    final textTheme = Theme.of(context).textTheme;
 
-    if (_isLoading && _genres.isEmpty) {
-      return const Center(child: CircularProgressIndicator(strokeWidth: 2.5));
-    }
-
-    if (_errorMessage != null && _genres.isEmpty) {
-      return AppErrorView(
-        title: 'Gagal Memuat Genre',
-        message: _errorMessage!,
-        onRetry: () => _loadGenres(forceRefresh: true),
-      );
-    }
-
-    if (_genres.isEmpty) {
-      return const AppEmptyView(
-        title: 'Belum Ada Genre',
-        message: 'Tarik ke bawah untuk memuat ulang daftar genre.',
-        icon: Icons.category_outlined,
-      );
-    }
-
-    return RefreshIndicator(
-      color: AppColors.accentCue,
-      backgroundColor: AppColors.surface,
-      onRefresh: () => _loadGenres(forceRefresh: true),
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
-        children: [
-          Text(
-            'Pilih genre untuk melihat daftar anime.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: AppColors.textMuted,
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.86,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+              child: Row(
+                children: [
+                  const Icon(Icons.tune_rounded, color: AppColors.accentText),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text('Filter & Urutan', style: textTheme.titleMedium),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      setState(() => _draft = const _ExploreFilters());
+                    },
+                    child: const Text('Reset'),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Urutan', style: textTheme.labelLarge),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: _kSortOptions.map((opt) {
+                        return ChoiceChip(
+                          label: Text(opt.label),
+                          selected: _draft.sort == opt.value,
+                          showCheckmark: false,
+                          onSelected: (_) =>
+                              setState(() => _draft = _draft.copyWith(sort: opt.value)),
+                        );
+                      }).toList(growable: false),
+                    ),
+                    const SizedBox(height: 16),
+                    Text('Tipe Konten', style: textTheme.labelLarge),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('Semua'),
+                          selected: _draft.contentType == null,
+                          showCheckmark: false,
+                          onSelected: (_) => setState(
+                            () => _draft = _draft.copyWith(clearContentType: true),
+                          ),
+                        ),
+                        ChoiceChip(
+                          label: const Text('Anime'),
+                          selected: _draft.contentType == 'anime',
+                          showCheckmark: false,
+                          onSelected: (_) => setState(
+                            () => _draft = _draft.copyWith(contentType: 'anime'),
+                          ),
+                        ),
+                        ChoiceChip(
+                          label: const Text('Donghua'),
+                          selected: _draft.contentType == 'donghua',
+                          showCheckmark: false,
+                          onSelected: (_) => setState(
+                            () => _draft = _draft.copyWith(contentType: 'donghua'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Text('Format', style: textTheme.labelLarge),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('Semua'),
+                          selected: _draft.format == null,
+                          showCheckmark: false,
+                          onSelected: (_) => setState(
+                            () => _draft = _draft.copyWith(clearFormat: true),
+                          ),
+                        ),
+                        ..._kFormats.map((fmt) {
+                          return ChoiceChip(
+                            label: Text(fmt == 'TV' ? 'Series/TV' : fmt),
+                            selected: _draft.format == fmt,
+                            showCheckmark: false,
+                            onSelected: (_) => setState(
+                              () => _draft = _draft.copyWith(format: fmt),
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Text('Status', style: textTheme.labelLarge),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('Semua'),
+                          selected: _draft.status == null,
+                          showCheckmark: false,
+                          onSelected: (_) => setState(
+                            () => _draft = _draft.copyWith(clearStatus: true),
+                          ),
+                        ),
+                        ..._kStatuses.map((st) {
+                          return ChoiceChip(
+                            label: Text(st),
+                            selected: _draft.status == st,
+                            showCheckmark: false,
+                            onSelected: (_) => setState(
+                              () => _draft = _draft.copyWith(status: st),
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Text('Musim Rilis', style: textTheme.labelLarge),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('Semua'),
+                          selected: _draft.season == null,
+                          showCheckmark: false,
+                          onSelected: (_) => setState(
+                            () => _draft = _draft.copyWith(clearSeason: true),
+                          ),
+                        ),
+                        ..._kSeasons.map((s) {
+                          return ChoiceChip(
+                            label: Text(s),
+                            selected: _draft.season == s,
+                            showCheckmark: false,
+                            onSelected: (_) => setState(
+                              () => _draft = _draft.copyWith(season: s),
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Text('Tahun Rilis', style: textTheme.labelLarge),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('Semua'),
+                          selected: _draft.year == null,
+                          showCheckmark: false,
+                          onSelected: (_) => setState(
+                            () => _draft = _draft.copyWith(clearYear: true),
+                          ),
+                        ),
+                        ...years.map((y) {
+                          return ChoiceChip(
+                            label: Text(y == -1 ? '< 2000' : '$y'),
+                            selected: _draft.year == y,
+                            showCheckmark: false,
+                            onSelected: (_) => setState(
+                              () => _draft = _draft.copyWith(year: y),
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                    if (widget.genres.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Text('Genre (bisa pilih lebih dari 1)', style: textTheme.labelLarge),
+                          if (_draft.genres.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1,
+                              ),
+                              decoration: const BoxDecoration(
+                                color: AppColors.accent,
+                                borderRadius: AppRadii.borderSm,
+                              ),
+                              child: Text(
+                                '${_draft.genres.length}',
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: AppColors.onAccent,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: widget.genres.map((g) {
+                          final selected = _draft.genres.contains(g.title);
+                          return FilterChip(
+                            label: Text(g.title),
+                            selected: selected,
+                            onSelected: (value) {
+                              final next = List<String>.from(_draft.genres);
+                              if (value) {
+                                if (!next.contains(g.title)) next.add(g.title);
+                              } else {
+                                next.remove(g.title);
+                              }
+                              setState(() => _draft = _draft.copyWith(genres: next));
+                            },
+                          );
+                        }).toList(growable: false),
+                      ),
+                    ],
+                  ],
                 ),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: _genres.map((genre) {
-              return ActionChip(
-                label: Text(genre.title),
-                onPressed: () {
-                  final encodedId = Uri.encodeComponent(genre.genreId);
-                  final encodedTitle = Uri.encodeComponent(genre.title);
-                  context.push('/genre/$encodedId?title=$encodedTitle');
-                },
-              );
-            }).toList(growable: false),
-          ),
-        ],
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: () => widget.onApply(_draft),
+                  child: const Text('Terapkan Filter'),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
