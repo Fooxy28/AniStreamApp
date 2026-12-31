@@ -1,8 +1,12 @@
+import 'dart:io';
+
 import 'package:anistream_app/core/storage/download_store.dart';
 import 'package:anistream_app/core/storage/local_library_store.dart';
 import 'package:anistream_app/core/utils/anime_text_utils.dart';
 import 'package:anistream_app/data/models/anime_models.dart';
+import 'package:anistream_app/data/providers/app_providers.dart';
 import 'package:anistream_app/data/providers/download_provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -174,6 +178,98 @@ void main() {
       expect(state.completedAnimeGroups(contentTypeFilter: 'donghua').single.animeId, 'donghua-x');
       expect(state.completedEpisodesForAnime('anime-a').single.episodeId, 'ep-3');
       expect(state.activeOrFailedItems.single.episodeId, 'ep-4');
+    });
+
+    test('loadAll preserves active status only when preserveActiveStatus is true', () async {
+      final now = DateTime(2026, 12, 31);
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final prefs = await SharedPreferences.getInstance();
+      final store = DownloadStore(prefs);
+      await store.saveAll([
+        DownloadedEpisode(
+          episodeId: 'ep-q',
+          animeId: 'a1',
+          animeTitle: 'Anime Q',
+          animePoster: '',
+          episodeLabel: 'Episode 1',
+          resolution: '720p',
+          localFilePath: '/nonexistent/ep-q.mp4',
+          status: DownloadStatus.queued,
+          createdAt: now,
+        ),
+        DownloadedEpisode(
+          episodeId: 'ep-d',
+          animeId: 'a1',
+          animeTitle: 'Anime D',
+          animePoster: '',
+          episodeLabel: 'Episode 2',
+          resolution: '720p',
+          localFilePath: '/nonexistent/ep-d.mp4',
+          status: DownloadStatus.downloading,
+          receivedBytes: 500,
+          totalBytes: 2000,
+          createdAt: now,
+        ),
+      ]);
+
+      final defaultLoaded = store.loadAll();
+      expect(
+        defaultLoaded.every((e) => e.status == DownloadStatus.failed),
+        isTrue,
+      );
+
+      final preserved = store.loadAll(preserveActiveStatus: true);
+      expect(
+        preserved.firstWhere((e) => e.episodeId == 'ep-q').status,
+        DownloadStatus.queued,
+      );
+      expect(
+        preserved.firstWhere((e) => e.episodeId == 'ep-d').status,
+        DownloadStatus.downloading,
+      );
+    });
+
+    test('DownloadsNotifier promotes persisted downloading episode when completed file exists', () async {
+      final tempDir = await Directory.systemTemp.createTemp('anistream_dl_test_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+      final completedFile = File('${tempDir.path}${Platform.pathSeparator}ep-1.mp4');
+      await completedFile.writeAsBytes(List<int>.filled(2048, 1));
+
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final prefs = await SharedPreferences.getInstance();
+      final store = DownloadStore(prefs);
+      await store.saveAll([
+        DownloadedEpisode(
+          episodeId: 'ep-1',
+          animeId: 'a1',
+          animeTitle: 'Anime 1',
+          animePoster: '',
+          episodeLabel: 'Episode 1',
+          resolution: '720p',
+          localFilePath: completedFile.path,
+          status: DownloadStatus.downloading,
+          receivedBytes: 100,
+          totalBytes: 2048,
+          createdAt: DateTime(2026, 12, 31),
+        ),
+      ]);
+
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final dlState = container.read(downloadsProvider);
+      final ep = dlState.byEpisodeId['ep-1']!;
+      expect(ep.status, DownloadStatus.completed);
+      expect(ep.receivedBytes, 2048);
+      expect(ep.totalBytes, 2048);
     });
   });
 }

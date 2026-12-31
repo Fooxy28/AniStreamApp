@@ -59,14 +59,19 @@ class DownloadedEpisode {
 
   int get sizeBytes => totalBytes > 0 ? totalBytes : receivedBytes;
 
-  factory DownloadedEpisode.fromJson(Map<String, dynamic> json) {
+  factory DownloadedEpisode.fromJson(
+    Map<String, dynamic> json, {
+    bool preserveActiveStatus = false,
+  }) {
     final statusName = readString(json, 'status', fallback: 'failed');
     var status = DownloadStatus.values.firstWhere(
       (s) => s.name == statusName,
       orElse: () => DownloadStatus.failed,
     );
     // Any download interrupted by app kill becomes failed so user can retry cleanly.
-    if (status == DownloadStatus.queued || status == DownloadStatus.downloading) {
+    if (!preserveActiveStatus &&
+        (status == DownloadStatus.queued ||
+            status == DownloadStatus.downloading)) {
       status = DownloadStatus.failed;
     }
 
@@ -183,7 +188,7 @@ class DownloadStore {
 
   final SharedPreferences _prefs;
 
-  List<DownloadedEpisode> loadAll() {
+  List<DownloadedEpisode> loadAll({bool preserveActiveStatus = false}) {
     final raw = _prefs.getString(kDownloadsStorageKey);
     if (raw == null || raw.isEmpty) {
       return const <DownloadedEpisode>[];
@@ -191,7 +196,12 @@ class DownloadStore {
     try {
       final decoded = jsonDecode(raw);
       return asJsonList(decoded)
-          .map((e) => DownloadedEpisode.fromJson(asJsonMap(e)))
+          .map(
+            (e) => DownloadedEpisode.fromJson(
+              asJsonMap(e),
+              preserveActiveStatus: preserveActiveStatus,
+            ),
+          )
           .where((e) => e.episodeId.isNotEmpty)
           .toList(growable: false);
     } on FormatException {

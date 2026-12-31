@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -7,6 +9,7 @@ import 'package:video_player/video_player.dart';
 import 'core/theme/app_theme.dart';
 import 'core/widgets/mini_player_bar.dart';
 import 'core/widgets/offline_banner.dart';
+import 'data/providers/download_provider.dart';
 import 'data/providers/mini_player_provider.dart';
 import 'features/detail/anime_detail_screen.dart';
 import 'features/downloads/download_queue_screen.dart';
@@ -242,6 +245,8 @@ class _AniStreamAppState extends ConsumerState<AniStreamApp>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       ref.read(miniPlayerProvider.notifier).pauseForBackground();
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(ref.read(downloadsProvider.notifier).syncFromBackground());
     }
   }
 
